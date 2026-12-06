@@ -404,6 +404,44 @@ class ApplicationSmokeTest {
         assertThat(wrongType.getBody()).doesNotContain("Exception", "java.");
     }
 
+    @Test
+    @Order(16)
+    @DisplayName("门店端到端：创建→列表→改名（version+1）→停用→默认列表不可见、includeDisabled 可见")
+    void storeLifecycleEndToEnd() throws Exception {
+        String token = authenticatedToken();
+        HttpHeaders headers = jsonHeaders(token);
+        headers.add("Idempotency-Key", "smoke-store-1");
+        ResponseEntity<String> created = rest.exchange("/api/v1/stores", HttpMethod.POST,
+            new HttpEntity<>(Map.of("merchantId", 1, "storeCode", "SMOKE01", "storeName", "冒烟门店"), headers),
+            String.class);
+        assertThat(created.getStatusCode()).as("创建门店: %s", created.getBody()).isEqualTo(HttpStatus.OK);
+        long storeId = data(created.getBody()).get("id").asLong();
+        assertThat(storeId).isPositive();
+
+        ResponseEntity<String> listed = rest.exchange("/api/v1/stores?merchantId=1", HttpMethod.GET,
+            new HttpEntity<>(headers(authenticatedToken())), String.class);
+        assertThat(listed.getBody()).contains("SMOKE01").contains("冒烟门店");
+
+        ResponseEntity<String> renamed = rest.exchange("/api/v1/stores/" + storeId, HttpMethod.PATCH,
+            new HttpEntity<>(Map.of("storeName", "冒烟门店-改名"), jsonHeaders(authenticatedToken())),
+            String.class);
+        assertThat(renamed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(renamed.getBody()).get("version").asInt()).isEqualTo(1);
+
+        ResponseEntity<String> disabled = rest.exchange("/api/v1/stores/" + storeId, HttpMethod.PATCH,
+            new HttpEntity<>(Map.of("status", "DISABLED"), jsonHeaders(authenticatedToken())), String.class);
+        assertThat(disabled.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(data(disabled.getBody()).get("status").asText()).isEqualTo("DISABLED");
+
+        String activeOnly = rest.exchange("/api/v1/stores?merchantId=1", HttpMethod.GET,
+            new HttpEntity<>(headers(authenticatedToken())), String.class).getBody();
+        assertThat(activeOnly).doesNotContain("SMOKE01");
+
+        String withDisabled = rest.exchange("/api/v1/stores?merchantId=1&includeDisabled=true", HttpMethod.GET,
+            new HttpEntity<>(headers(authenticatedToken())), String.class).getBody();
+        assertThat(withDisabled).contains("SMOKE01");
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------
