@@ -1,25 +1,54 @@
 version: 2
+
+# 依赖更新策略（资金类系统：宁可慢一步，也不要在发布窗口里被大版本跳变砸中）
+#   - 允许 patch / minor，**忽略 major**（Spring Boot、Vue、Element Plus 等大版本需要人工评估）
+#   - 同类依赖合并成一个 PR，减少评审噪音
+#   - 每周一次，周一；同时最多 3 个 PR
 updates:
   - package-ecosystem: maven
     directory: "/server"
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       spring:
         patterns: ["org.springframework*"]
-      test:
-        patterns: ["org.junit*", "org.assertj*", "org.mockito*"]
+      test-and-static-analysis:
+        patterns:
+          ["org.junit*", "org.assertj*", "org.mockito*", "com.github.spotbugs*", "com.puppycrawl.tools*"]
+      other:
+        patterns: ["*"]
+        exclude-patterns: ["org.springframework*", "org.junit*", "org.assertj*", "org.mockito*",
+                           "com.github.spotbugs*", "com.puppycrawl.tools*"]
 
   - package-ecosystem: npm
     directory: "/web"
     schedule:
       interval: weekly
       day: monday
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      vue:
+        patterns: ["vue", "vue-router", "pinia", "@vue/*", "vue-tsc"]
+      build-and-test:
+        patterns: ["vite", "vitest", "typescript", "@vitejs/*", "@vue/test-utils", "jsdom", "*unplugin*"]
+      other:
+        patterns: ["*"]
+        exclude-patterns: ["vue", "vue-router", "pinia", "@vue/*", "vue-tsc", "vite", "vitest",
+                           "typescript", "@vitejs/*", "@vue/test-utils", "jsdom", "*unplugin*"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
