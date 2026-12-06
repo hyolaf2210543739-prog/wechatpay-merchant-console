@@ -80,7 +80,7 @@ public final class RedisLiveMetricsCache implements LiveMetricsCache {
         }
         try {
             Map<Object, Object> values = redis.template().opsForHash().entries(key(merchantId, storeId, date));
-            if (values == null || values.isEmpty()) {
+            if (values.isEmpty()) {
                 return Snapshot.empty();
             }
             return new Snapshot(read(values, FIELD_PAID_AMOUNT), read(values, FIELD_FEE),

@@ -32,33 +32,47 @@ public class CachedBodyRequest extends HttpServletRequestWrapper {
 
     @Override
     public ServletInputStream getInputStream() {
-        ByteArrayInputStream delegate = new ByteArrayInputStream(body);
-        return new ServletInputStream() {
-            @Override
-            public boolean isFinished() {
-                return delegate.available() == 0;
-            }
+        return new ByteArrayServletInputStream(body);
+    }
 
-            @Override
-            public boolean isReady() {
-                return true;
-            }
+    /**
+     * 基于已缓存字节的输入流。
+     *
+     * <p>做成静态命名类而不是匿名内部类：匿名类会隐式持有外部请求对象的引用，
+     * 在幂等过滤器里被异步读取或泄漏时，等于把一个 ServletRequest 一直吊在内存里。</p>
+     */
+    private static final class ByteArrayServletInputStream extends ServletInputStream {
 
-            @Override
-            public void setReadListener(ReadListener readListener) {
-                throw new UnsupportedOperationException("异步读取未启用");
-            }
+        private final ByteArrayInputStream delegate;
 
-            @Override
-            public int read() {
-                return delegate.read();
-            }
+        ByteArrayServletInputStream(byte[] body) {
+            this.delegate = new ByteArrayInputStream(body);
+        }
 
-            @Override
-            public int read(byte[] buffer, int offset, int length) {
-                return delegate.read(buffer, offset, length);
-            }
-        };
+        @Override
+        public boolean isFinished() {
+            return delegate.available() == 0;
+        }
+
+        @Override
+        public boolean isReady() {
+            return true;
+        }
+
+        @Override
+        public void setReadListener(ReadListener readListener) {
+            throw new UnsupportedOperationException("异步读取未启用");
+        }
+
+        @Override
+        public int read() {
+            return delegate.read();
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) {
+            return delegate.read(buffer, offset, length);
+        }
     }
 
     @Override

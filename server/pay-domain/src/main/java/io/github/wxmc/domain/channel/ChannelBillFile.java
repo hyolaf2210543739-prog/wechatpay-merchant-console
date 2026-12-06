@@ -22,6 +22,15 @@ public record ChannelBillFile(
 
     public ChannelBillFile {
         content = content.clone();
+        // 防御性拷贝：账单行集合一旦被外部持有，调用方可能在别处悄悄改它，
+        // 导致"同一份账单两次比对结果不同"这种几乎无法复现的事故。
+        rows = List.copyOf(rows);
+    }
+
+    /** 始终返回副本：原始字节是"事后复核"的证据，绝不允许被外部改写。 */
+    @Override
+    public byte[] content() {
+        return content.clone();
     }
 
     /**

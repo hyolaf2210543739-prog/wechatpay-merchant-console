@@ -16,6 +16,7 @@ import io.github.wxmc.application.fake.FakeNotifyLogRepository;
 import io.github.wxmc.application.fake.FakePaymentOrderRepository;
 import io.github.wxmc.application.fake.FakeReconcileRepository;
 import io.github.wxmc.application.fake.FakeRefundOrderRepository;
+import io.github.wxmc.application.fake.FakeStoreRepository;
 import io.github.wxmc.application.fake.FakeReportDailyRepository;
 import io.github.wxmc.application.fake.FakeSecretCipher;
 import io.github.wxmc.application.fake.FakeTransactionManager;
@@ -37,6 +38,7 @@ import io.github.wxmc.application.service.PaymentStateRecorder;
 import io.github.wxmc.application.service.ReconcileApplicationService;
 import io.github.wxmc.application.service.RefundApplicationService;
 import io.github.wxmc.application.service.ReportApplicationService;
+import io.github.wxmc.application.service.StoreApplicationService;
 import io.github.wxmc.application.service.UserAdminApplicationService;
 import io.github.wxmc.application.support.NotifyTask;
 import io.github.wxmc.application.support.NotifyTaskCodec;
@@ -77,6 +79,7 @@ public final class AppFixture {
     public final FakePaymentOrderRepository orders = new FakePaymentOrderRepository(log);
     public final FakeRefundOrderRepository refundOrders = new FakeRefundOrderRepository(log);
     public final FakeMerchantRepository merchants = new FakeMerchantRepository(log);
+    public final FakeStoreRepository stores = new FakeStoreRepository(log);
     public final FakeMerchantCertRepository certs = new FakeMerchantCertRepository(log);
     public final FakeMerchantSecretRepository merchantSecrets = new FakeMerchantSecretRepository(log);
     public final FakeChannel channel = new FakeChannel(log);
@@ -111,6 +114,8 @@ public final class AppFixture {
 
     public final MerchantApplicationService merchantService =
         new MerchantApplicationService(merchants, certs, audit, tx, clock);
+    public final StoreApplicationService storeService =
+        new StoreApplicationService(stores, merchants, audit, tx, clock);
     public final OrderApplicationService orderService = new OrderApplicationService(orders, refundOrders,
         merchantService, channels, audit, recorder, tx, clock, orderNumbers());
     public final RefundApplicationService refundService = new RefundApplicationService(refundOrders, orders,
@@ -136,7 +141,7 @@ public final class AppFixture {
         merchantService, orderService, refundService, certService, reconcileService, reportService, notifyService,
         callbackService, audit, queue, clock);
     public final MiniProgramApplicationService miniProgramService = new MiniProgramApplicationService(merchants,
-        mpUsers, mpSession, mpToken, payParams, orderService, orders, notifyUrls, clock);
+        stores, mpUsers, mpSession, mpToken, payParams, orderService, orders, notifyUrls, clock);
 
     private final AtomicLong orderNoSequence = new AtomicLong();
 

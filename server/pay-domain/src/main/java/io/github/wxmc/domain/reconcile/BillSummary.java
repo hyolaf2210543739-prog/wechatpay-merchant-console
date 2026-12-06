@@ -16,6 +16,22 @@ public record BillSummary(
     Money totalFee
 ) {
 
+    /**
+     * 汇总行字段必须完整。
+     *
+     * <p>缺任何一个金额字段都意味着"这份账单无法用于校验完整性"，
+     * 与其让调用方在别处 NPE，不如在构造时就明确失败（fail-fast）。</p>
+     */
+    public BillSummary {
+        if (totalCount < 0 || refundCount < 0) {
+            throw new io.github.wxmc.domain.common.DomainException(
+                io.github.wxmc.domain.common.ErrorCodes.BILL_FORMAT_INVALID, "账单汇总笔数不能为负");
+        }
+        java.util.Objects.requireNonNull(totalAmount, "totalAmount");
+        java.util.Objects.requireNonNull(refundAmount, "refundAmount");
+        java.util.Objects.requireNonNull(totalFee, "totalFee");
+    }
+
     /** 解析结果与汇总行是否一致。 */
     public boolean matches(long parsedCount, Money parsedAmount) {
         return totalCount == parsedCount && totalAmount.equals(parsedAmount);

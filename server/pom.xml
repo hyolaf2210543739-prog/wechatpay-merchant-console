@@ -50,8 +50,17 @@
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
     <wechatpay-java.version>0.2.17</wechatpay-java.version>
+
+    <!--
+      安全补丁覆盖（OSV 扫描结果驱动，见 scripts/osv-scan.py）：
+      Spring Boot 3.5.x 的 BOM 里这些组件版本低于已修复版本，用属性覆盖到安全版本。
+      每次升级 Spring Boot 后应重跑 OSV 扫描，确认这些覆盖仍然需要。
+    -->
+    <tomcat.version>10.1.62</tomcat.version>
+    <netty.version>4.1.141.Final</netty.version>
+    <jackson-bom.version>2.23.0</jackson-bom.version>
     <jjwt.version>0.12.6</jjwt.version>
-    <bouncycastle.version>1.78.1</bouncycastle.version>
+    <bouncycastle.version>1.87</bouncycastle.version>
     <jacoco.version>0.8.12</jacoco.version>
     <spotbugs.version>4.8.6.4</spotbugs.version>
     <checkstyle-plugin.version>3.5.0</checkstyle-plugin.version>

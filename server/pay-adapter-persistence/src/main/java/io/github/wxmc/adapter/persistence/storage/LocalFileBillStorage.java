@@ -175,7 +175,11 @@ public final class LocalFileBillStorage implements BillStorage {
         if (!Files.exists(desired)) {
             return desired;
         }
-        String name = desired.getFileName().toString();
+        java.nio.file.Path fileName = desired.getFileName();
+        if (fileName == null) {
+            throw new DomainException(ErrorCodes.PARAM_INVALID, "账单文件名不合法");
+        }
+        String name = fileName.toString();
         int dot = name.lastIndexOf('.');
         String stem = dot > 0 ? name.substring(0, dot) : name;
         String extension = dot > 0 ? name.substring(dot) : "";

@@ -32,8 +32,8 @@ public final class PasswordPolicy {
         if (rawPassword.length() > MAX_LENGTH) {
             throw new DomainException(ErrorCodes.PARAM_INVALID, "口令长度不得超过 " + MAX_LENGTH + " 位");
         }
-        String lower = rawPassword.toLowerCase();
-        if (username != null && lower.contains(username.toLowerCase())) {
+        String lower = rawPassword.toLowerCase(java.util.Locale.ROOT);
+        if (username != null && lower.contains(username.toLowerCase(java.util.Locale.ROOT))) {
             throw new DomainException(ErrorCodes.PARAM_INVALID, "口令不得包含用户名");
         }
         if (WEAK_PASSWORDS.contains(lower)) {

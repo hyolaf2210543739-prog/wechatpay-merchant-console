@@ -29,7 +29,9 @@ public final class SealedSecretCodec {
     /** 编码为可直接写入 {@code VARBINARY} 列的字节。 */
     public static byte[] encode(SealedSecret secret) {
         if (secret == null) {
-            return null;
+            // 调用方负责"无值时写 NULL"；这里拒绝 null 是为了避免"返回 null 数组"这种
+            // 既容易被解引用、又会让 SpotBugs 报 PZLA 的写法。
+            throw new IllegalArgumentException("secret 不能为空");
         }
         String joined = FORMAT_V1 + SEPARATOR
             + secret.kekId() + SEPARATOR

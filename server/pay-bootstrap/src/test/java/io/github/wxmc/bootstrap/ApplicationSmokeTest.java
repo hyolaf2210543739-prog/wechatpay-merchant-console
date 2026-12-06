@@ -39,7 +39,10 @@ import org.springframework.http.ResponseEntity;
         "WXMC_KEK_BASE64=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
         "WXMC_ADMIN_INITIAL_PASSWORD=Smoke#Test2026!",
         "WXMC_ADMIN_USERNAME=admin",
-        "wxmc.bootstrap.allow-insecure-start=false"
+        "wxmc.bootstrap.allow-insecure-start=false",
+        // 冒烟测试自身会反复登录：放宽认证档限流，严格限流行为由 RateLimitFilterTest 覆盖
+        "wxmc.security.auth-rate-limit-per-second=1000",
+        "wxmc.security.auth-rate-limit-burst=2000"
     })
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ApplicationSmokeTest {
@@ -313,6 +316,18 @@ class ApplicationSmokeTest {
             new HttpEntity<>(Map.of("username", "admin", "password", "Smoke#Test2026!"), jsonHeaders(null)),
             String.class);
         assertThat(oldPassword.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // 复原口令：后续用例（以及开发者手工登录）仍应能用初始口令
+        String renewed = login("admin", "Smoke#Test2026!v2").get("challengeToken").asText();
+        String renewedCode = totp.currentCode(boundSecret, Instant.now());
+        ResponseEntity<String> renewedTokens = rest.exchange("/api/v1/auth/mfa/verify", HttpMethod.POST,
+            new HttpEntity<>(Map.of("challengeToken", renewed, "code", renewedCode), jsonHeaders(null)),
+            String.class);
+        String renewedToken = data(renewedTokens.getBody()).get("accessToken").asText();
+        ResponseEntity<String> restored = rest.exchange("/api/v1/auth/password", HttpMethod.POST,
+            new HttpEntity<>(Map.of("oldPassword", "Smoke#Test2026!v2", "newPassword", "Smoke#Test2026!"),
+                jsonHeaders(renewedToken)), String.class);
+        assertThat(restored.getStatusCode()).as("复原口令: %s", restored.getBody()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
@@ -343,6 +358,50 @@ class ApplicationSmokeTest {
         String body = response.getBody();
         assertThat(body).contains("\"code\":\"10002\"").contains("\"trace_id\"");
         assertThat(body).doesNotContain("Exception", "java.", "org.springframework", "SELECT", "at io.github");
+    }
+
+    @Test
+    @Order(14)
+    @DisplayName("重复导入同一证书 → 400（明确文案），而不是唯一索引异常穿透成 500")
+    void duplicateCertImportIsRejected() throws Exception {
+        String token = authenticatedToken();
+        String pem = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n"
+            + "-----END PRIVATE KEY-----";
+        Map<String, Object> body = Map.of(
+            "serialNo", "SMOKE-SERIAL-1",
+            "privateKeyPem", pem,
+            "notBefore", "2026-01-01T00:00:00Z",
+            "notAfter", "2027-01-01T00:00:00Z");
+        HttpHeaders headers = jsonHeaders(token);
+        ResponseEntity<String> first = rest.exchange("/api/v1/merchants/1/certs", HttpMethod.POST,
+            new HttpEntity<>(body, headers), String.class);
+        assertThat(first.getStatusCode()).as("首次导入: %s", first.getBody()).isEqualTo(HttpStatus.OK);
+
+        HttpHeaders replayHeaders = jsonHeaders(token);
+        ResponseEntity<String> second = rest.exchange("/api/v1/merchants/1/certs", HttpMethod.POST,
+            new HttpEntity<>(body, replayHeaders), String.class);
+        assertThat(second.getStatusCode()).as("重复导入: %s", second.getBody())
+            .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(second.getBody()).contains("10001").contains("已存在");
+    }
+
+    @Test
+    @Order(15)
+    @DisplayName("缺必填参数/类型错误 → 400（统一参数错误），不泄露内部异常")
+    void invalidParametersAreClientErrors() throws Exception {
+        String token = authenticatedToken();
+        HttpHeaders headers = headers(token);
+
+        ResponseEntity<String> missingParam = rest.exchange("/api/v1/reconcile/batches", HttpMethod.GET,
+            new HttpEntity<>(headers), String.class);
+        assertThat(missingParam.getStatusCode()).as("缺 date 参数: %s", missingParam.getBody())
+            .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(missingParam.getBody()).contains("10001");
+
+        ResponseEntity<String> wrongType = rest.exchange("/api/v1/orders?limit=abc", HttpMethod.GET,
+            new HttpEntity<>(headers), String.class);
+        assertThat(wrongType.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(wrongType.getBody()).doesNotContain("Exception", "java.");
     }
 
     // ------------------------------------------------------------------

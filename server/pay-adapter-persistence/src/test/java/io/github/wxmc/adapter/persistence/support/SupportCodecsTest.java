@@ -71,7 +71,8 @@ class SupportCodecsTest {
 
         assertThat(decoded).isEqualTo(original);
         assertThat(TestFixtures.cipher().open(decoded)).isEqualTo("private-key");
-        assertThat(SealedSecretCodec.encode(null)).isNull();
+        // encode(null) 现在明确拒绝（调用方负责写 NULL），避免"返回 null 数组"的隐患
+        assertThatThrownBy(() -> SealedSecretCodec.encode(null)).isInstanceOf(IllegalArgumentException.class);
         assertThat(SealedSecretCodec.decode(null)).isNull();
         assertThat(SealedSecretCodec.decode(new byte[0])).isNull();
     }

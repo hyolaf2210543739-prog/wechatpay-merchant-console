@@ -20,8 +20,6 @@ import io.github.wxmc.application.port.MerchantSecretRepository;
 import io.github.wxmc.application.port.PlatformCertPort;
 import io.github.wxmc.application.port.SecretCipher;
 import io.github.wxmc.domain.channel.ChannelException;
-import io.github.wxmc.domain.common.DomainException;
-import io.github.wxmc.domain.common.ErrorCodes;
 import io.github.wxmc.domain.merchant.Merchant;
 import io.github.wxmc.domain.merchant.MerchantCert;
 import java.time.Clock;
@@ -166,26 +164,35 @@ public class WechatConfiguration {
 
     @Bean
     public PlatformCertExpiryListener platformCertExpiryListener() {
-        return new PlatformCertExpiryListener() {
-            @Override
-            public void onExpiringSoon(long merchantId, io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert,
-                                       Duration remaining) {
-                LOG.warn("微信平台证书即将到期（P2）merchantId={} serial={} 剩余={}", merchantId,
-                    mask(cert.serialNo()), remaining);
-            }
+        return new LoggingCertExpiryListener();
+    }
 
-            @Override
-            public void onExpired(long merchantId,
-                                  io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert) {
-                LOG.error("微信平台证书已过期（P1）：验签会失败 merchantId={} serial={}", merchantId,
-                    mask(cert.serialNo()));
-            }
+    /**
+     * 平台证书到期/刷新失败只做日志分级（P2/P1/P0）。
+     *
+     * <p>做成静态命名类而不是匿名类：匿名类会隐式捕获外部配置对象的引用，
+     * 在长生命周期的单例里持有它没有必要，也会让 SpotBugs 提示 SIC 类问题。</p>
+     */
+    private static final class LoggingCertExpiryListener implements PlatformCertExpiryListener {
 
-            @Override
-            public void onRefreshFailed(long merchantId, RuntimeException cause) {
-                LOG.error("微信平台证书刷新失败 merchantId={}", merchantId, cause);
-            }
-        };
+        @Override
+        public void onExpiringSoon(long merchantId,
+                                   io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert,
+                                   Duration remaining) {
+            LOG.warn("微信平台证书即将到期（P2）merchantId={} serial={} 剩余={}", merchantId,
+                mask(cert.serialNo()), remaining);
+        }
+
+        @Override
+        public void onExpired(long merchantId, io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert) {
+            LOG.error("微信平台证书已过期（P1）：验签会失败 merchantId={} serial={}", merchantId,
+                mask(cert.serialNo()));
+        }
+
+        @Override
+        public void onRefreshFailed(long merchantId, RuntimeException cause) {
+            LOG.error("微信平台证书刷新失败 merchantId={}", merchantId, cause);
+        }
     }
 
     @Bean
@@ -215,37 +222,53 @@ public class WechatConfiguration {
      * 这种最难排查的状态。</p>
      */
     @Bean
-    public PlatformCertPort platformCertPort(MerchantRepository merchants, PlatformCertManager certManager,
-                                             WechatChannelRegistry registry) {
-        return new PlatformCertPort() {
-            @Override
-            public List<PlatformCertView> list() {
-                List<PlatformCertView> views = new ArrayList<>();
-                Instant now = Instant.now();
-                for (Merchant merchant : merchants.findAllActive()) {
-                    for (io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert
-                        : certManager.cachedCertificates(merchant.id())) {
-                        views.add(new PlatformCertView(cert.serialNo(), cert.notBefore(), cert.notAfter(),
-                            cert.notAfter().isAfter(now)));
-                    }
-                }
-                return views;
-            }
+    public PlatformCertPort platformCertPort(MerchantRepository merchants, PlatformCertManager certManager) {
+        return new CachedPlatformCertPort(merchants, certManager);
+    }
 
-            @Override
-            public int refreshNow() {
-                int refreshed = 0;
-                for (Merchant merchant : merchants.findAllActive()) {
-                    try {
-                        certManager.refresh(merchant.id());
-                        refreshed++;
-                    } catch (RuntimeException ex) {
-                        LOG.warn("平台证书刷新失败 merchantId={}", merchant.id(), ex);
-                    }
+    /**
+     * 平台证书只读视图（管理端"证书运维"页用）。
+     *
+     * <p>数据源就是适配层内存缓存——不额外落库，避免出现"库里的证书和实际用于验签的证书不一致"
+     * 这种最难排查的状态。</p>
+     */
+    private static final class CachedPlatformCertPort implements PlatformCertPort {
+
+        private final MerchantRepository merchants;
+        private final PlatformCertManager certManager;
+
+        CachedPlatformCertPort(MerchantRepository merchants, PlatformCertManager certManager) {
+            this.merchants = merchants;
+            this.certManager = certManager;
+        }
+
+        @Override
+        public List<PlatformCertView> list() {
+            List<PlatformCertView> views = new ArrayList<>();
+            Instant now = Instant.now();
+            for (Merchant merchant : merchants.findAllActive()) {
+                for (io.github.wxmc.adapter.wechat.cert.PlatformCertificate cert
+                    : certManager.cachedCertificates(merchant.id())) {
+                    views.add(new PlatformCertView(cert.serialNo(), cert.notBefore(), cert.notAfter(),
+                        cert.notAfter().isAfter(now)));
                 }
-                return refreshed;
             }
-        };
+            return views;
+        }
+
+        @Override
+        public int refreshNow() {
+            int refreshed = 0;
+            for (Merchant merchant : merchants.findAllActive()) {
+                try {
+                    certManager.refresh(merchant.id());
+                    refreshed++;
+                } catch (RuntimeException ex) {
+                    LOG.warn("平台证书刷新失败 merchantId={}", merchant.id(), ex);
+                }
+            }
+            return refreshed;
+        }
     }
 
     private static java.util.Map<String, String> parseAppSecrets(String raw) {
@@ -273,18 +296,9 @@ public class WechatConfiguration {
         return mask(appId);
     }
 
-    /** 保留：若未来需要从环境整体替换凭据（如灾备切换），可在此处扩展。 */
-    static Optional<WechatMerchantCredential> noop() {
-        return Optional.empty();
-    }
-
     /** 供单元测试断言配置解析逻辑。 */
     static java.util.Map<String, String> appSecretsOf(String raw) {
         return parseAppSecrets(raw);
     }
 
-    /** 明确拒绝"配置缺失但静默降级"的路径。 */
-    static DomainException missingConfig(String what) {
-        return new DomainException(ErrorCodes.INTERNAL_ERROR, "缺少必要配置：" + what);
-    }
 }

@@ -43,7 +43,7 @@ public final class RefundOrder {
         this.outTradeNo = TradeNoRules.requireValid(builder.outTradeNo, "out_trade_no");
         this.tenantId = builder.tenantId == null ? "0" : builder.tenantId;
         this.amount = Objects.requireNonNull(builder.amount, "amount");
-        if (!builder.amount.isPositive()) {
+        if (!this.amount.isPositive()) {
             throw new DomainException(ErrorCodes.REFUND_AMOUNT_EXCEEDED, "退款金额必须大于 0");
         }
         this.reason = builder.reason;

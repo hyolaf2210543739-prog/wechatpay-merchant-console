@@ -21,7 +21,13 @@ public record WxmcSecurityProperties(
     Duration mfaChallengeTtl,
     List<String> allowedOrigins,
     Integer ipRateLimitPerSecond,
-    Integer ipRateLimitBurst
+    Integer ipRateLimitBurst,
+    /* 登录/认证接口的独立限流档（挡撞库），默认 5/s 突发 10 */
+    Integer authRateLimitPerSecond,
+    Integer authRateLimitBurst,
+    /* 回调接口的独立限流档（挡洪水但不能挡掉渠道正常重试），默认 200/s 突发 400 */
+    Integer callbackRateLimitPerSecond,
+    Integer callbackRateLimitBurst
 ) {
 
     public WxmcSecurityProperties {
@@ -39,6 +45,18 @@ public record WxmcSecurityProperties(
         }
         if (ipRateLimitBurst == null) {
             ipRateLimitBurst = 200;
+        }
+        if (authRateLimitPerSecond == null) {
+            authRateLimitPerSecond = 5;
+        }
+        if (authRateLimitBurst == null) {
+            authRateLimitBurst = 10;
+        }
+        if (callbackRateLimitPerSecond == null) {
+            callbackRateLimitPerSecond = 200;
+        }
+        if (callbackRateLimitBurst == null) {
+            callbackRateLimitBurst = 400;
         }
     }
 }

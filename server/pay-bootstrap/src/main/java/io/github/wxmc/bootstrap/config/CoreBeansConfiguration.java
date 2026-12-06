@@ -23,6 +23,7 @@ import io.github.wxmc.application.port.RefundOrderRepository;
 import io.github.wxmc.application.port.ReportDailyRepository;
 import io.github.wxmc.application.port.SecretCipher;
 import io.github.wxmc.application.port.SessionRepository;
+import io.github.wxmc.application.port.StoreRepository;
 import io.github.wxmc.application.port.TokenIssuer;
 import io.github.wxmc.application.port.TotpVerifier;
 import io.github.wxmc.application.port.UserRepository;
@@ -40,6 +41,7 @@ import io.github.wxmc.application.service.PaymentStateRecorder;
 import io.github.wxmc.application.service.ReconcileApplicationService;
 import io.github.wxmc.application.service.RefundApplicationService;
 import io.github.wxmc.application.service.ReportApplicationService;
+import io.github.wxmc.application.service.StoreApplicationService;
 import io.github.wxmc.application.service.UserAdminApplicationService;
 import io.github.wxmc.application.support.IdempotencyService;
 import io.github.wxmc.application.support.NotifyTaskCodec;
@@ -112,6 +114,19 @@ public class CoreBeansConfiguration {
                                                                  TransactionTemplate transactionTemplate,
                                                                  Clock clock) {
         return new MerchantApplicationService(merchantRepository, merchantCertRepository, auditService,
+            transactionTemplate, clock);
+    }
+
+    /**
+     * 门店用例。门店是商户主档的从属维度（企划书 7.1 / 13.7），
+     * 因此依赖商户仓储做"商户必须存在"的前置校验。
+     */
+    @Bean
+    public StoreApplicationService storeApplicationService(StoreRepository storeRepository,
+                                                           MerchantRepository merchantRepository,
+                                                           AuditService auditService,
+                                                           TransactionTemplate transactionTemplate, Clock clock) {
+        return new StoreApplicationService(storeRepository, merchantRepository, auditService,
             transactionTemplate, clock);
     }
 
@@ -240,6 +255,7 @@ public class CoreBeansConfiguration {
 
     @Bean
     public MiniProgramApplicationService miniProgramApplicationService(MerchantRepository merchantRepository,
+                                                                       StoreRepository storeRepository,
                                                                        MpUserRepository mpUserRepository,
                                                                        MiniProgramSessionPort miniProgramSessionPort,
                                                                        MpSessionTokenPort mpSessionTokenPort,
@@ -247,9 +263,9 @@ public class CoreBeansConfiguration {
                                                                        OrderApplicationService orderApplicationService,
                                                                        PaymentOrderRepository paymentOrderRepository,
                                                                        NotifyUrlProvider notifyUrlProvider, Clock clock) {
-        return new MiniProgramApplicationService(merchantRepository, mpUserRepository, miniProgramSessionPort,
-            mpSessionTokenPort, jsapiPayParamsPort, orderApplicationService, paymentOrderRepository,
-            notifyUrlProvider, clock);
+        return new MiniProgramApplicationService(merchantRepository, storeRepository, mpUserRepository,
+            miniProgramSessionPort, mpSessionTokenPort, jsapiPayParamsPort, orderApplicationService,
+            paymentOrderRepository, notifyUrlProvider, clock);
     }
 
     @Bean

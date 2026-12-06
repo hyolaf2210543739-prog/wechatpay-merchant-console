@@ -25,6 +25,7 @@ import io.github.wxmc.domain.order.OrderStatus;
 import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
 import io.github.wxmc.domain.reconcile.BillRow;
+import io.github.wxmc.domain.reconcile.BillSummary;
 import io.github.wxmc.domain.reconcile.BillType;
 import io.github.wxmc.domain.reconcile.DiffCode;
 import io.github.wxmc.domain.reconcile.ReconcileDiff;
@@ -147,13 +148,21 @@ public class ReconcileApplicationService {
             merchant.id(), merchant.appId(), merchant.subAppId());
         ChannelBillFile billFile = channel.downloadBill(
             new BillQuery(merchants.channelContext(merchant), billType, billDate));
+        // 缺汇总行 = 文件不完整（被截断或格式变了），必须整批失败重下，绝不拿它生成差异工单
+        BillSummary summary = billFile.summary();
+        if (summary == null) {
+            throw new DomainException(ErrorCodes.BILL_FORMAT_INVALID,
+                "账单缺少汇总行，无法做完整性校验，请重新下载");
+        }
+        long channelCount = summary.totalCount();
+        Money channelTotal = Objects.requireNonNull(summary.totalAmount(), "账单汇总金额缺失");
         // 对原始字节取哈希，而不是对解码后的字符串：否则编码差异会让"事后复核"失效
         String sha256 = billFile.sha256();
         Instant now = clock.instant();
 
-        long batchId = tx.execute(status -> {
+        Long createdBatchId = tx.execute(status -> {
             long id = reconcile.createBatch(new ReconcileRepository.ReconcileBatch(0L, merchant.id(), billType,
-                billDate, sha256, billFile.summary().totalCount(), billFile.summary().totalAmount().cents(),
+                billDate, sha256, channelCount, channelTotal.cents(),
                 ReconcileRepository.ReconcileBatch.STATUS_RUNNING, null, now, null));
             String path = billStorage.store(billFile.fileName(), billFile.content(), billFile.contentType());
             reconcile.saveBillFile(id, new ReconcileRepository.BillFileRecord(billFile.fileName(), path, sha256,
@@ -161,12 +170,14 @@ public class ReconcileApplicationService {
             reconcile.saveStagingRows(id, billFile.rows());
             return id;
         });
-        if (batchId <= 0L) {
-            return Optional.empty();
+        // TransactionTemplate#execute 的返回值是可空的（回调里返回 null 或事务管理器不带返回值）
+        if (createdBatchId == null || createdBatchId <= 0L) {
+            throw new DomainException(ErrorCodes.INTERNAL_ERROR, "对账批次创建失败");
         }
+        long batchId = createdBatchId;
 
         // 完整性校验：文件说自己有多少笔/多少钱，必须与解析结果一致
-        Optional<ReconcileDiff> completeness = engine.verifyBillCompleteness(billFile.summary(),
+        Optional<ReconcileDiff> completeness = engine.verifyBillCompleteness(summary,
             billFile.rows().size(), sumRows(billFile.rows(), billType));
         if (completeness.isPresent()) {
             failBatch(merchant, billType, billDate, batchId, completeness.orElseThrow().detail(), context);
@@ -175,8 +186,8 @@ public class ReconcileApplicationService {
 
         CompareOutcome compare = compare(batchId, merchant, billType, billDate);
         tx.executeWithoutResult(status -> reconcile.updateBatch(new ReconcileRepository.ReconcileBatch(batchId,
-            merchant.id(), billType, billDate, sha256, billFile.summary().totalCount(),
-            billFile.summary().totalAmount().cents(), ReconcileRepository.ReconcileBatch.STATUS_SUCCESS,
+            merchant.id(), billType, billDate, sha256, channelCount, channelTotal.cents(),
+            ReconcileRepository.ReconcileBatch.STATUS_SUCCESS,
             null, now, clock.instant())));
         audit.success(context, AuditAction.RECONCILE_DOWNLOAD, "RECONCILE_BATCH", String.valueOf(batchId),
             Map.of("billType", billType.name(), "billDate", billDate.toString()),
@@ -195,17 +206,16 @@ public class ReconcileApplicationService {
                 risk[0]++;
             }
         };
-        ReconcileEngine.CompareResult result;
         if (billType == BillType.REFUND) {
-            result = engine.compareRefunds(reconcile.streamLocalRefunds(merchant.id(), dayStart, dayEnd),
+            engine.compareRefunds(reconcile.streamLocalRefunds(merchant.id(), dayStart, dayEnd),
                 reconcile.streamStagingRows(batchId), sink);
         } else if (billType == BillType.TRADE) {
-            result = engine.comparePayments(reconcile.streamLocalOrders(merchant.id(), dayStart, dayEnd),
+            engine.comparePayments(reconcile.streamLocalOrders(merchant.id(), dayStart, dayEnd),
                 reconcile.streamStagingRows(batchId), sink);
         } else {
             // 资金账单：核对当日手续费总额（D06）。逐笔比对需要手续费明细挂到订单上，
             // 目前先用"总额口径"发现费率配置错误——这是 D06 最常见、也最影响对账的成因。
-            result = compareFundFees(batchId, merchant, dayStart, dayEnd, sink);
+            compareFundFees(batchId, merchant, dayStart, dayEnd, sink);
         }
         ReconcileDiff totalsDiff = verifyAggregateTotals(batchId, merchant, billType, billDate, dayStart, dayEnd,
             buffer);
@@ -227,8 +237,8 @@ public class ReconcileApplicationService {
     /**
      * 资金账单：本地手续费合计 vs 账单手续费合计（差异码 D06）。
      */
-    private ReconcileEngine.CompareResult compareFundFees(long batchId, Merchant merchant, Instant dayStart,
-                                                          Instant dayEnd, ReconcileEngine.DiffSink sink) {
+    private void compareFundFees(long batchId, Merchant merchant, Instant dayStart,
+                                 Instant dayEnd, ReconcileEngine.DiffSink sink) {
         Money localFee = Money.ZERO;
         java.util.Iterator<PaymentOrder> paidOrders = orders.streamPaidOrdersOfDay(merchant.id(), dayStart, dayEnd);
         while (paidOrders.hasNext()) {
@@ -240,12 +250,11 @@ public class ReconcileApplicationService {
             channelFee = channelFee.plus(rows.next().feeAmount());
         }
         if (localFee.equals(channelFee)) {
-            return new ReconcileEngine.CompareResult(0, 0, 0, 0, 0, 0);
+            return;
         }
         sink.accept(ReconcileDiff.of(DiffCode.D06, "", null, localFee, channelFee,
             "当日手续费合计不一致：本地 " + localFee.toYuanString() + "，资金账单 " + channelFee.toYuanString()
                 + "（多为费率配置错误，请核对商户费率表并追溯历史）"));
-        return new ReconcileEngine.CompareResult(0, 0, 0, 0, 0, 0);
     }
 
     /**
@@ -383,11 +392,11 @@ public class ReconcileApplicationService {
                 ReconcileDiffAction.IGNORE);
             case D02 -> java.util.Set.of(ReconcileDiffAction.CLOSE_ORDER, ReconcileDiffAction.FREEZE,
                 ReconcileDiffAction.IGNORE);
-            case D03 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
+            // 金额不符与手续费不符都必须人工核查，系统不得自动修正（企划书 13.3）
+            case D03, D06 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
             case D04 -> java.util.Set.of(ReconcileDiffAction.SYNC_STATUS, ReconcileDiffAction.IGNORE);
             case D05 -> java.util.Set.of(ReconcileDiffAction.RESEND_REFUND, ReconcileDiffAction.FREEZE,
                 ReconcileDiffAction.IGNORE);
-            case D06 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
             case D07 -> java.util.Set.of(ReconcileDiffAction.MARK_DUPLICATE, ReconcileDiffAction.IGNORE);
         };
     }

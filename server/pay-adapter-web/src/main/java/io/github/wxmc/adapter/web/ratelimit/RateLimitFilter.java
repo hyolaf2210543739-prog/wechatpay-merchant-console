@@ -35,8 +35,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     public RateLimitFilter(WxmcSecurityProperties properties, ObjectMapper objectMapper) {
         this.general = new TokenBucketRateLimiter(properties.ipRateLimitPerSecond(), properties.ipRateLimitBurst());
-        this.login = new TokenBucketRateLimiter(5, 10);
-        this.callback = new TokenBucketRateLimiter(200, 400);
+        this.login = new TokenBucketRateLimiter(properties.authRateLimitPerSecond(),
+            properties.authRateLimitBurst());
+        this.callback = new TokenBucketRateLimiter(properties.callbackRateLimitPerSecond(),
+            properties.callbackRateLimitBurst());
         this.objectMapper = objectMapper;
     }
 

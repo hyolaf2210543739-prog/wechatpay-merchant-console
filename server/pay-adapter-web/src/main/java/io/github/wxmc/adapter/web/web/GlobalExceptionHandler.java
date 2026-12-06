@@ -8,12 +8,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.BindException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -48,7 +52,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({MethodArgumentNotValidException.class, BindException.class,
         HttpMessageNotReadableException.class, MissingRequestHeaderException.class,
-        IllegalArgumentException.class})
+        MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class,
+        ConstraintViolationException.class, IllegalArgumentException.class})
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(Exception ex) {
         String traceId = TraceIdFilter.currentTraceId();
         String message = "请求参数不合法";
@@ -56,6 +61,19 @@ public class GlobalExceptionHandler {
             message = valid.getBindingResult().getFieldErrors().get(0).getDefaultMessage();
         }
         return ResponseEntity.badRequest().body(ApiResponse.fail(ErrorCodes.PARAM_INVALID, message, traceId));
+    }
+
+    /**
+     * 数据库唯一键冲突：业务上等价于"资源已存在/并发写入"。
+     *
+     * <p>统一映射 409 并给出稳定文案，绝不能把 SQL 与索引名透给调用方（附录 A）。</p>
+     */
+    @ExceptionHandler(DuplicateKeyException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDuplicateKey(DuplicateKeyException ex) {
+        String traceId = TraceIdFilter.currentTraceId();
+        LOG.info("唯一键冲突 trace={}", traceId);
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(ApiResponse.fail(ErrorCodes.IDEMPOTENCY_CONFLICT, "资源已存在或正在被并发创建", traceId));
     }
 
     @ExceptionHandler(AccessDeniedException.class)

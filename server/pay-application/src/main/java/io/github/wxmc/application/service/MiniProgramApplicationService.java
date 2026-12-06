@@ -13,6 +13,7 @@ import io.github.wxmc.application.port.MpSessionTokenPort;
 import io.github.wxmc.application.port.MpUserRepository;
 import io.github.wxmc.application.port.NotifyUrlProvider;
 import io.github.wxmc.application.port.PaymentOrderRepository;
+import io.github.wxmc.application.port.StoreRepository;
 import io.github.wxmc.domain.channel.PayMethod;
 import io.github.wxmc.domain.common.DomainException;
 import io.github.wxmc.domain.common.ErrorCodes;
@@ -21,6 +22,7 @@ import io.github.wxmc.domain.merchant.MerchantStatus;
 import io.github.wxmc.domain.money.Money;
 import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
+import io.github.wxmc.domain.store.Store;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,7 +46,11 @@ public class MiniProgramApplicationService {
     /** 小程序端单笔上限（与接口参数校验一致，避免前端传超限才发现）。 */
     private static final long MAX_ORDER_AMOUNT_CENTS = Money.MAX_TRANSACTION_CENTS;
 
+    /** 门店切换列表上限：小程序端只做"选一家店"，不做门店管理。 */
+    private static final int STORE_LIST_LIMIT = 100;
+
     private final MerchantRepository merchants;
+    private final StoreRepository stores;
     private final MpUserRepository mpUsers;
     private final MiniProgramSessionPort sessionPort;
     private final MpSessionTokenPort tokenPort;
@@ -54,12 +60,13 @@ public class MiniProgramApplicationService {
     private final NotifyUrlProvider notifyUrlProvider;
     private final Clock clock;
 
-    public MiniProgramApplicationService(MerchantRepository merchants, MpUserRepository mpUsers,
-                                         MiniProgramSessionPort sessionPort, MpSessionTokenPort tokenPort,
-                                         JsapiPayParamsPort payParamsPort, OrderApplicationService orderService,
-                                         PaymentOrderRepository orders, NotifyUrlProvider notifyUrlProvider,
-                                         Clock clock) {
+    public MiniProgramApplicationService(MerchantRepository merchants, StoreRepository stores,
+                                         MpUserRepository mpUsers, MiniProgramSessionPort sessionPort,
+                                         MpSessionTokenPort tokenPort, JsapiPayParamsPort payParamsPort,
+                                         OrderApplicationService orderService, PaymentOrderRepository orders,
+                                         NotifyUrlProvider notifyUrlProvider, Clock clock) {
         this.merchants = merchants;
+        this.stores = stores;
         this.mpUsers = mpUsers;
         this.sessionPort = sessionPort;
         this.tokenPort = tokenPort;
@@ -175,7 +182,15 @@ public class MiniProgramApplicationService {
     }
 
     /**
-     * 能力 5：门店/商户列表（支撑多门店切换）。
+     * 能力 5：门店/商户列表（支撑多门店切换，企划书 10.8 ⑤）。
+     *
+     * <p>只返回<b>可下单</b>的门店：停用门店还出现在切换列表里，用户选完才会在预检处
+     * 被拒——那是最糟的错误暴露时机（已经选好商品、点进支付了）。</p>
+     *
+     * <p><b>为什么商户一家门店都没建时退回一条"商户级"记录（{@code storeId=null}）</b>：
+     * 这是升级前的既有契约，小程序首屏依赖它就能直接下单（订单允许 storeId 为空）。
+     * 若改成返回空数组，所有还没配门店的存量商户在升级瞬间会"看不到任何门店、无法下单"。
+     * 兼容旧行为是刻意的，等门店成为必填项后可以删掉这个分支。</p>
      */
     public List<StoreView> stores(long merchantId) {
         Merchant merchant = merchants.findById(merchantId)
@@ -183,7 +198,14 @@ public class MiniProgramApplicationService {
         if (merchant.status() != MerchantStatus.ACTIVE) {
             return List.of();
         }
-        return List.of(new StoreView(merchant.id(), null, merchant.name(), merchant.merchantNo()));
+        List<Store> active = stores.listByMerchant(merchantId, false, STORE_LIST_LIMIT);
+        if (active.isEmpty()) {
+            return List.of(new StoreView(merchant.id(), null, merchant.name(), merchant.merchantNo(), null, null));
+        }
+        return active.stream()
+            .map(store -> new StoreView(merchant.id(), store.id(), merchant.name(), merchant.merchantNo(),
+                store.storeName(), store.storeCode()))
+            .toList();
     }
 
     /** 小程序令牌声明（避免应用层依赖 web 的安全上下文）。 */
@@ -200,7 +222,14 @@ public class MiniProgramApplicationService {
                                   Instant paidAt, boolean terminal) {
     }
 
-    /** 门店视图。 */
-    public record StoreView(long merchantId, Long storeId, String merchantName, String merchantNo) {
+    /**
+     * 门店视图（小程序切换列表的一行）。
+     *
+     * <p>{@code storeName}/{@code storeCode} 是<b>追加</b>字段：老前端只读前四个字段，
+     * 新增字段不影响既有渲染；{@code storeId} 仍可能为 {@code null}（商户尚未建门店时的
+     * 商户级记录，见 {@link #stores(long)}）。</p>
+     */
+    public record StoreView(long merchantId, Long storeId, String merchantName, String merchantNo,
+                            String storeName, String storeCode) {
     }
 }

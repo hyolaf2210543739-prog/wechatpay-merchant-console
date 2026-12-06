@@ -62,6 +62,14 @@ public class CertApplicationService {
         return tx.execute(status -> {
             merchants.findById(merchantId)
                 .orElseThrow(() -> new DomainException(ErrorCodes.MERCHANT_NOT_FOUND, "商户不存在"));
+            // 先查重：让"重复导入同一张证书"得到明确 400，而不是唯一索引异常穿透成 500
+            certs.listByMerchant(merchantId, true).stream()
+                .filter(existingCert -> existingCert.serialNo().equals(serialNo))
+                .findFirst()
+                .ifPresent(existingCert -> {
+                    throw new DomainException(ErrorCodes.PARAM_INVALID,
+                        "证书序列号已存在：" + serialNo + "（如需更新请先吊销旧证书或使用新序列号）");
+                });
             MerchantCert rotating = null;
             var existing = certs.findActiveByMerchant(merchantId);
             if (existing.isPresent()) {

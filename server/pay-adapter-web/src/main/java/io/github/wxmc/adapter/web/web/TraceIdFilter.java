@@ -42,7 +42,7 @@ public class TraceIdFilter extends OncePerRequestFilter {
 
     private String sanitize(String incoming) {
         if (incoming != null && incoming.matches("^[0-9a-fA-F]{32}$")) {
-            return incoming.toLowerCase();
+            return incoming.toLowerCase(java.util.Locale.ROOT);
         }
         return UUID.randomUUID().toString().replace("-", "");
     }

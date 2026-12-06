@@ -14,6 +14,20 @@
   </Match>
 
   <!--
+    CT_CONSTRUCTOR_THROW（final 类）：JwtTokenIssuer / MpTokenIssuer 在构造器里校验密钥强度、
+    不合格立即抛异常（fail-fast）。它们都是 final 类，攻击者无法通过子类 + finalizer 制造"半初始化对象"，
+    因此这里不是攻击面，而是刻意设计。
+  -->
+  <Match>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+    <Class name="io.github.wxmc.adapter.web.security.JwtTokenIssuer"/>
+  </Match>
+  <Match>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+    <Class name="io.github.wxmc.adapter.web.security.MpTokenIssuer"/>
+  </Match>
+
+  <!--
     CT_CONSTRUCTOR_THROW：部分值对象为了守住不变式必须在构造器里抛异常，
     这是刻意设计（fail-fast），不是 finalizer 攻击面。
   -->

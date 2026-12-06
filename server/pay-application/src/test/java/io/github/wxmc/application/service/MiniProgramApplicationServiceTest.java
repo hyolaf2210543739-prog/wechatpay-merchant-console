@@ -14,6 +14,9 @@ import io.github.wxmc.domain.merchant.MerchantStatus;
 import io.github.wxmc.domain.merchant.MerchantType;
 import io.github.wxmc.domain.money.Money;
 import io.github.wxmc.domain.order.PaymentOrder;
+import io.github.wxmc.domain.store.Store;
+import io.github.wxmc.domain.store.StoreStatus;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -179,5 +182,24 @@ class MiniProgramApplicationServiceTest {
         fixture.merchants.seed(AppFixture.disabledMerchant(89L));
         assertThat(fixture.miniProgramService.stores(89L)).isEmpty();
         TestErrors.assertCode(ErrorCodes.MERCHANT_NOT_FOUND, () -> fixture.miniProgramService.stores(404L));
+    }
+
+    @Test
+    @DisplayName("门店列表：商户配了门店后按门店维度返回（storeId/storeName/storeCode 可用，停用店不出现）")
+    void storesReturnRealStoresWhenConfigured() {
+        fixture.stores.seed(
+            Store.builder().id(501L).merchantId(MERCHANT_ID).storeCode("SJ0001")
+                .storeName("上海静安店").createdAt(fixture.clock.instant()).build(),
+            Store.builder().id(502L).merchantId(MERCHANT_ID).storeCode("SJ0002")
+                .storeName("已停用门店").status(StoreStatus.DISABLED)
+                .createdAt(fixture.clock.instant()).build());
+
+        List<MiniProgramApplicationService.StoreView> views = fixture.miniProgramService.stores(MERCHANT_ID);
+
+        assertThat(views).hasSize(1);
+        assertThat(views.get(0).storeId()).isEqualTo(501L);
+        assertThat(views.get(0).storeName()).isEqualTo("上海静安店");
+        assertThat(views.get(0).storeCode()).isEqualTo("SJ0001");
+        assertThat(views.get(0).merchantName()).isEqualTo("测试商户-88");
     }
 }

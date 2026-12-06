@@ -17,7 +17,8 @@ import org.springframework.mock.web.MockHttpServletResponse;
 class RateLimitFilterTest {
 
     private WxmcSecurityProperties properties(int perSecond, int burst) {
-        return new WxmcSecurityProperties("x".repeat(32), null, null, List.of(), perSecond, burst);
+        return new WxmcSecurityProperties("x".repeat(32), null, null, List.of(), perSecond, burst,
+            5, 10, 200, 400);
     }
 
     @Test

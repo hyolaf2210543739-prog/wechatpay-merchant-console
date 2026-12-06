@@ -71,7 +71,12 @@ public final class RedisAvailability {
     }
 
     private boolean ping(StringRedisTemplate candidate) {
-        try (RedisConnection connection = candidate.getConnectionFactory().getConnection()) {
+        var factory = candidate.getConnectionFactory();
+        if (factory == null) {
+            // 只配了模板但没配连接工厂（如测试替身）：按"不可用"处理，走内存兜底
+            return false;
+        }
+        try (RedisConnection connection = factory.getConnection()) {
             connection.ping();
             return true;
         } catch (RuntimeException ex) {

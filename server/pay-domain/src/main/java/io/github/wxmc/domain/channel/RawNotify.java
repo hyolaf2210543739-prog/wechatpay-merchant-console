@@ -18,6 +18,12 @@ public record RawNotify(long merchantId, Map<String, String> headers, byte[] bod
         body = body.clone();
     }
 
+    /** 返回副本：原始报文用于验签，被外部改写会让"验签通过但内容不同"成为可能。 */
+    @Override
+    public byte[] body() {
+        return body.clone();
+    }
+
     public boolean withinSizeLimit() {
         return body.length <= MAX_BODY_BYTES;
     }

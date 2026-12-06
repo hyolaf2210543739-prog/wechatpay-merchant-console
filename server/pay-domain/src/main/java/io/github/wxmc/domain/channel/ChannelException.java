@@ -13,7 +13,7 @@ public class ChannelException extends DomainException {
 
     private static final long serialVersionUID = 1L;
 
-    private final transient boolean retryable;
+    private final boolean retryable;
     private final String channelCode;
 
     public ChannelException(String message, String channelCode, boolean retryable) {
