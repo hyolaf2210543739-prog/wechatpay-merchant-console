@@ -225,12 +225,15 @@ flowchart TD
 
 | 项 | 数值 |
 |---|---|
-| 服务端测试 | **587 个全部通过**（最新 CI，`mvn -B verify`）；按模块 `@Test` 标注数：domain 70 / application 207 / persistence 127 / wechat 130 / web 20 / bootstrap 11（参数化用例会展开，故合计更大） |
+| 服务端测试 | **625 个全部通过**（`mvn -B verify`）：domain 87 / application 218 / persistence 134 / wechat 146 / web 23 / bootstrap 17 |
 | 覆盖率（行） | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%**（门槛：domain/application ≥ 70%） |
-| 前端测试 | 10 个测试文件全绿（认证、契约 Mock、虚拟表格、金额/时间/错误码、权限指令、路由守卫等） |
+| 静态检查 | Checkstyle 7 模块 0 违规；**SpotBugs（`-Pdeep-audit`）0 缺陷** |
+| 依赖漏洞 | OSV 扫描 CRITICAL/HIGH **19 → 2**（残余 2 条为 `spring-webmvc 6.2.19`，Spring 6.2.x 无修复版本，受影响面本项目不使用；见 `docs/security.md §11.5`） |
+| 前端体积 | 首屏 gzip **≈98KB**（Element Plus 按需导入后，原 428KB） |
+| SQL 校验 | `scripts/validate-sql.py`（MySQL 方言）覆盖 V1–V5 + 部署 SQL，CI 已内置 |
+| 前端测试 | **113 个用例 / 12 个文件全绿**（认证、契约 Mock 60 接口、虚拟表格、金额/时间/错误码、权限指令、路由守卫、门店 UI、按需导入） |
 | 压测 | 脚本已就绪（`scripts/loadtest/`：k6 四场景 + 长稳）；**尚未执行**，`docs/perf/` 无实测报告 |
-| 静态检查 | Checkstyle 通过（warning 即失败）；`mvn -Pdeep-audit verify` 启 SpotBugs |
-| 冒烟 | `ApplicationSmokeTest` 起完整 Spring 上下文并断言"未绑 MFA 的管理员被拦"（`adminWithoutMfaIsGated`） |
+| 端到端冒烟 | `ApplicationSmokeTest`（17 例）起完整 Spring 上下文：登录→强制 MFA 闸门→绑定动态码→建商户（幂等）→门店生命周期→越权矩阵→回调状态语义/畸形报文→审计链校验→安全响应头 |
 
 ---
 

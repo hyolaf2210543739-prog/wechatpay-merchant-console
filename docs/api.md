@@ -273,6 +273,7 @@ feeRateBp, feeRatePercent(如 "0.6"), contactName, disabledReason, createdAt, up
 | GET | `/api/v1/stores` | `merchant:read` | `merchantId`（必填）、`includeDisabled=false`、`limit=100` | `StoreView[]` |
 | POST | `/api/v1/stores` | `merchant:manage` | `{merchantId, storeCode, storeName}` | `StoreView` |
 | PATCH | `/api/v1/stores/{id}` | `merchant:manage` | `{storeName?, status?("ACTIVE"|"DISABLED")}`（至少一个） | `StoreView` |
+| GET | `/api/v1/stores/dict` | `merchant:read` | `merchantId`（可选；不传则取数据范围全量） | `{items: StoreView[], truncated: boolean}` |
 
 `StoreView = {id, merchantId, storeCode, storeName, status, version, createdAt, updatedAt}`
 

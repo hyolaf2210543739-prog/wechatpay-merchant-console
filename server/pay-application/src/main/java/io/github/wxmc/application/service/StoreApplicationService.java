@@ -6,11 +6,13 @@ import io.github.wxmc.application.port.StoreRepository;
 import io.github.wxmc.domain.audit.AuditAction;
 import io.github.wxmc.domain.common.DomainException;
 import io.github.wxmc.domain.common.ErrorCodes;
+import io.github.wxmc.domain.merchant.Merchant;
 import io.github.wxmc.domain.rbac.DataScope;
 import io.github.wxmc.domain.store.Store;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,7 +46,7 @@ public class StoreApplicationService {
     private static final String RESOURCE_TYPE = "STORE";
 
     /** 单次列表上限：门店是"切换列表"而不是导出数据，200 条足够，避免一次拉全量。 */
-    private static final int LIST_LIMIT = 200;
+    private static final int MAX_PAGE_SIZE = 200;
 
     private final StoreRepository stores;
     private final MerchantRepository merchants;
@@ -122,9 +124,50 @@ public class StoreApplicationService {
      * <p>数据范围校验用 {@code merchantId} 而不是"过滤结果集"：范围外直接 70002，
      * 不让调用方从"空列表"推断出"这个商户存在但你没权限"。</p>
      */
+    /**
+     * 门店字典：把调用方数据范围内的门店一次性取回（id → 名称/编码）。
+     *
+     * <p>{@link io.github.wxmc.domain.rbac.DataScopeType#ALL} 时 dataScope.merchantIds() 是空集合，
+     * 因此必须先枚举"可用商户"再逐个取门店——直接遍历 scope.merchantIds() 会得到空结果，
+     * 这是字典接口最容易被写错的地方。</p>
+     *
+     * @param limit 总条数上限；达到上限即截断并在返回值里显式标记
+     */
+    public StoreDictionary dict(DataScope scope, int limit) {
+        int effective = Math.min(limit <= 0 ? MAX_PAGE_SIZE : limit, MAX_PAGE_SIZE);
+        List<Long> merchantIds;
+        if (scope.type() == io.github.wxmc.domain.rbac.DataScopeType.ALL) {
+            // 注意：不能用 findAllActive()——新建商户默认是 PENDING，
+            // 而"刚建好商户就去配门店"是最常见的操作顺序，字典必须能看到它。
+            merchantIds = merchants.list(true, List.of(), MAX_PAGE_SIZE).stream()
+                .map(Merchant::id).toList();
+        } else {
+            merchantIds = List.copyOf(scope.merchantIds());
+        }
+        List<Store> collected = new ArrayList<>();
+        boolean truncated = false;
+        for (Long id : merchantIds) {
+            List<Store> page = this.stores.listByMerchant(id, true, effective - collected.size());
+            collected.addAll(page);
+            if (collected.size() >= effective) {
+                truncated = true;
+                break;
+            }
+        }
+        return new StoreDictionary(List.copyOf(collected), truncated);
+    }
+
+    /**
+     * 门店字典结果。
+     *
+     * @param truncated 是否因达到上限被截断（调用方应提示"请按商户筛选"）
+     */
+    public record StoreDictionary(List<Store> items, boolean truncated) {
+    }
+
     public List<Store> list(long merchantId, boolean includeDisabled, int limit, DataScope scope) {
         scope.requireMerchantAccess(merchantId);
-        int effective = Math.min(limit <= 0 ? LIST_LIMIT : limit, LIST_LIMIT);
+        int effective = Math.min(limit <= 0 ? MAX_PAGE_SIZE : limit, MAX_PAGE_SIZE);
         return stores.listByMerchant(merchantId, includeDisabled, effective);
     }
 

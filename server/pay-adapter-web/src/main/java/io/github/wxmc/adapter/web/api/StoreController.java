@@ -45,6 +45,8 @@ public class StoreController {
 
     /** 列表默认条数：门店是做切换/管理用的列表，不是导出接口。 */
     private static final int DEFAULT_LIMIT = 100;
+    /** 字典接口单次返回上限（超过则截断并显式告知）。 */
+    private static final int DICT_LIMIT = 2000;
 
     private final StoreApplicationService storeService;
 
@@ -75,6 +77,27 @@ public class StoreController {
     }
 
     /** 新建门店（编码在商户内唯一，创建后返回的是回读结果，带真实 id）。 */
+    /**
+     * 门店字典：把数据范围内的门店一次性取回（id → 名称/编码）。
+     *
+     * <p>为什么需要它：订单与报表只存 {@code store_id}，跨商户列表若逐条反查门店要打 N 次请求。
+     * 字典接口既解决展示，也避免前端自己拼缓存。</p>
+     */
+    @GetMapping("/dict")
+    @RequirePermission(Permission.MERCHANT_READ)
+    public ApiResponse<StoreDict> dict(@RequestParam(required = false) Long merchantId) {
+        DataScope scope = CurrentUser.dataScope();
+        if (merchantId != null) {
+            scope.requireMerchantAccess(merchantId);
+            var stores = storeService.list(merchantId, true, DICT_LIMIT, scope);
+            return ApiResponse.ok(new StoreDict(stores.stream().map(StoreView::of).toList(), false),
+                TraceIdFilter.currentTraceId());
+        }
+        var dictionary = storeService.dict(scope, DICT_LIMIT);
+        return ApiResponse.ok(new StoreDict(dictionary.items().stream().map(StoreView::of).toList(),
+            dictionary.truncated()), TraceIdFilter.currentTraceId());
+    }
+
     @PostMapping
     @RequirePermission(Permission.MERCHANT_MANAGE)
     public ApiResponse<StoreView> create(@Valid @RequestBody CreateStoreRequest request,
@@ -110,6 +133,14 @@ public class StoreController {
                 : storeService.disable(id, scope, context);
         }
         return ApiResponse.ok(StoreView.of(store), TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 门店字典（含截断标记）。
+     *
+     * @param truncated 是否因达到上限被截断（前端应提示"门店过多，请按商户筛选"）
+     */
+    public record StoreDict(List<StoreView> items, boolean truncated) {
     }
 
     /** 门店视图（前端契约；{@code version} 供将来做"编辑冲突"提示）。 */

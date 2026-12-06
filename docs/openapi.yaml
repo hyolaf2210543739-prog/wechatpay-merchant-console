@@ -263,6 +263,30 @@ paths:
                     properties:
                       data: { $ref: '#/components/schemas/StoreView' }
         '400': { $ref: '#/components/responses/BadRequest' }
+  /stores/dict:
+    get:
+      tags: [merchant]
+      summary: 门店字典（跨商户一次取回，供订单/报表把 storeId 翻译成名称）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: merchantId, in: query, required: false, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: 门店字典（truncated=true 表示达到上限被截断）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items: { $ref: '#/components/schemas/StoreView' }
+                          truncated: { type: boolean }
   /stores/{id}:
     patch:
       tags: [merchant]

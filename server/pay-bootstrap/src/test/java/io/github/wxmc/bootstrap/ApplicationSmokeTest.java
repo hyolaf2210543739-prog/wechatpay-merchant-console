@@ -473,6 +473,19 @@ class ApplicationSmokeTest {
         assertThat(tooLarge.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
     }
 
+    @Test
+    @Order(18)
+    @DisplayName("门店字典：一次取回数据范围内的门店（含停用），供订单/报表把 storeId 翻译成名称")
+    void storeDictionaryCoversScope() throws Exception {
+        String token = authenticatedToken();
+        ResponseEntity<String> dict = rest.exchange("/api/v1/stores/dict", HttpMethod.GET,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(dict.getStatusCode()).as("字典: %s", dict.getBody()).isEqualTo(HttpStatus.OK);
+        assertThat(dict.getBody()).contains("\"items\"").contains("\"truncated\"");
+        // 商户 1 的 SMOKE01（@Order(16) 已创建并停用）在字典里应可见——字典包含停用门店
+        assertThat(dict.getBody()).contains("SMOKE01");
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------
