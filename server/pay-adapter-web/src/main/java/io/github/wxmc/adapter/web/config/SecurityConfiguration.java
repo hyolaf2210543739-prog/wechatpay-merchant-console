@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.wxmc.adapter.web.api.ApiResponse;
 import io.github.wxmc.adapter.web.security.JwtAuthenticationFilter;
 import io.github.wxmc.adapter.web.security.JwtTokenIssuer;
+import io.github.wxmc.adapter.web.security.MpTokenIssuer;
 import io.github.wxmc.adapter.web.security.PasswordHashers;
 import io.github.wxmc.adapter.web.security.Rfc6238TotpVerifier;
 import io.github.wxmc.adapter.web.web.TraceIdFilter;
 import io.github.wxmc.application.port.PasswordHasher;
+import io.github.wxmc.application.port.MpSessionTokenPort;
 import io.github.wxmc.application.port.TokenIssuer;
 import io.github.wxmc.application.port.TotpVerifier;
 import io.github.wxmc.domain.common.ErrorCodes;
@@ -113,6 +115,14 @@ public class SecurityConfiguration {
     public TokenIssuer tokenIssuer(WxmcSecurityProperties properties) {
         return new JwtTokenIssuer(properties.jwtSecret(), properties.accessTokenTtl(),
             properties.mfaChallengeTtl());
+    }
+
+    /**
+     * 小程序登录态令牌（2 小时，短于管理端刷新周期：小程序端可以重新 wx.login）。
+     */
+    @Bean
+    public MpSessionTokenPort mpSessionTokenPort(WxmcSecurityProperties properties) {
+        return new MpTokenIssuer(properties.jwtSecret(), java.time.Duration.ofHours(2));
     }
 
     @Bean

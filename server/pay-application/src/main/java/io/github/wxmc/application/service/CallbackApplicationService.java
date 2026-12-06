@@ -34,7 +34,7 @@ public class CallbackApplicationService {
     /** 回调事件队列主题。 */
     public static final String TOPIC_NOTIFY = "wxmc:notify";
 
-    private static final Logger log = LoggerFactory.getLogger(CallbackApplicationService.class);
+    private static final Logger LOG = LoggerFactory.getLogger(CallbackApplicationService.class);
 
     private final MerchantRepository merchants;
     private final MerchantCertRepository certs;
@@ -65,7 +65,7 @@ public class CallbackApplicationService {
         Instant start = clock.instant();
         RawNotify raw = new RawNotify(merchantId, headers, body);
         if (!raw.withinSizeLimit()) {
-            log.warn("回调报文超过大小限制 merchantId={} size={}", merchantId, body.length);
+            LOG.warn("回调报文超过大小限制 merchantId={} size={}", merchantId, body.length);
             return CallbackAck.fail("报文超过 64KB 限制");
         }
         Merchant merchant = merchants.findById(merchantId).orElse(null);
@@ -87,7 +87,7 @@ public class CallbackApplicationService {
                 "INVALID:" + traceId, "UNKNOWN", null, null, headers.get("Wechatpay-Signature"),
                 new String(body, java.nio.charset.StandardCharsets.UTF_8), null, false, "FAIL", 0,
                 clock.instant().toEpochMilli() - start.toEpochMilli(), start, null));
-            log.warn("回调验签/解密失败 merchantId={} reason={}", merchantId, ex.getMessage());
+            LOG.warn("回调验签/解密失败 merchantId={} reason={}", merchantId, ex.getMessage());
             return CallbackAck.fail("验签或解密失败");
         }
 
@@ -111,7 +111,7 @@ public class CallbackApplicationService {
             queue.publish(TOPIC_NOTIFY, String.valueOf(id));
         } catch (RuntimeException ex) {
             // 入队失败不影响应答：日志还在，pending 扫描任务会补投
-            log.error("回调入队失败，等待补偿任务补投 logId={}", id, ex);
+            LOG.error("回调入队失败，等待补偿任务补投 logId={}", id, ex);
         }
         return CallbackAck.ok();
     }

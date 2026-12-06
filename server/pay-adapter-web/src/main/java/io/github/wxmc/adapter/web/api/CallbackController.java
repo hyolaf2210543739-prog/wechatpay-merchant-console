@@ -28,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class CallbackController {
 
-    private static final Logger log = LoggerFactory.getLogger(CallbackController.class);
+    private static final Logger LOG = LoggerFactory.getLogger(CallbackController.class);
 
     private final CallbackApplicationService callbackService;
 
@@ -48,7 +48,7 @@ public class CallbackController {
         try {
             ack = callbackService.ingest(merchantId, headers, payload, TraceIdFilter.currentTraceId());
         } catch (RuntimeException ex) {
-            log.error("回调处理异常 merchantId={}", merchantId, ex);
+            LOG.error("回调处理异常 merchantId={}", merchantId, ex);
             ack = CallbackAck.fail("内部错误");
         }
         if (ack.accepted()) {

@@ -88,6 +88,9 @@ public final class PlatformCertManager {
             fetchIntoCache(merchantId, cache);
             cached = usable(cache.find(serialNo), clock.instant());
             if (cached == null) {
+                // 刷新成功但目标序列号不存在：记一次"未命中"，让后续伪造序列号的回调走退避，
+                // 否则攻击者可以用随机序列号把微信证书接口变成放大器。
+                cache.markMiss(clock.instant());
                 throw new PlatformCertificateException(PlatformCertificateException.Reason.NOT_FOUND,
                     "刷新后仍找不到平台证书 merchantId=" + merchantId + " serial=" + serialNo, false);
             }
@@ -170,7 +173,7 @@ public final class PlatformCertManager {
         try {
             fetched = source.fetchCertificates(merchantId);
         } catch (RuntimeException ex) {
-            cache.markFailure(attemptAt);
+            cache.markMiss(attemptAt);
             LOG.error("拉取平台证书失败 merchantId={} cause={}", merchantId, ex.toString());
             safeNotify(() -> listener.onRefreshFailed(merchantId, ex));
             throw ex;
@@ -231,7 +234,7 @@ public final class PlatformCertManager {
         private final ReentrantLock lock = new ReentrantLock();
         private volatile Map<String, PlatformCertificate> bySerial = Map.of();
         private volatile Instant lastAttemptAt;
-        private volatile Instant lastFailureAt;
+        private volatile Instant lastMissAt;
         private volatile Instant lastSuccessAt;
 
         PlatformCertificate find(String serialNo) {
@@ -261,8 +264,8 @@ public final class PlatformCertManager {
             this.lastAttemptAt = at;
         }
 
-        void markFailure(Instant at) {
-            this.lastFailureAt = at;
+        void markMiss(Instant at) {
+            this.lastMissAt = at;
         }
 
         /**
@@ -273,11 +276,11 @@ public final class PlatformCertManager {
          * 微信证书接口的放大器。</p>
          */
         boolean isThrottled(Instant now, Duration minInterval) {
-            Instant lastFailure = lastFailureAt;
-            if (lastFailure == null) {
+            Instant lastMiss = lastMissAt;
+            if (lastMiss == null) {
                 return false;
             }
-            return now.isBefore(lastFailure.plus(minInterval));
+            return now.isBefore(lastMiss.plus(minInterval));
         }
 
         Instant lastAttemptAt() {

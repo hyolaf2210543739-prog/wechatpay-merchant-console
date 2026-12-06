@@ -143,12 +143,14 @@ public final class WechatPaySigner {
     public String authorizationHeader(String method, String url, String body, long timestampSeconds, String nonce) {
         String message = buildRequestMessage(method, url, timestampSeconds, nonce, body);
         String signature = sign(message);
+        // 字段顺序与官方 SDK 保持一致：mchid,nonce_str,timestamp,serial_no,signature。
+        // 微信侧是按名解析的，但"和官方实现长得一样"能省掉一类没有意义的排查。
         return WechatPayHeaders.SCHEMA + " "
             + "mchid=\"" + merchantId + "\","
             + "nonce_str=\"" + nonce + "\","
-            + "signature=\"" + signature + "\","
             + "timestamp=\"" + timestampSeconds + "\","
-            + "serial_no=\"" + serialNo + "\"";
+            + "serial_no=\"" + serialNo + "\","
+            + "signature=\"" + signature + "\"";
     }
 
     /**

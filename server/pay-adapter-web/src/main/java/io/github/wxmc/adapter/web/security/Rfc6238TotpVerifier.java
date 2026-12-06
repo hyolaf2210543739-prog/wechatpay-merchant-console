@@ -45,7 +45,13 @@ public class Rfc6238TotpVerifier implements TotpVerifier {
             return false;
         }
         long counter = at.getEpochSecond() / STEP_SECONDS;
-        byte[] secret = Base32.decode(secretBase32);
+        byte[] secret;
+        try {
+            secret = Base32.decode(secretBase32);
+        } catch (IllegalArgumentException ex) {
+            // 密钥格式非法：按校验失败处理，绝不把异常抛给调用方（避免变成探测面）
+            return false;
+        }
         for (int offset = -WINDOW; offset <= WINDOW; offset++) {
             String candidate = generate(secret, counter + offset);
             if (constantTimeEquals(candidate, code)) {

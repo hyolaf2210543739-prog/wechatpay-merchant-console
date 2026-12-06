@@ -36,7 +36,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/system")
 public class SystemController {
 
-    private static final Logger log = LoggerFactory.getLogger(SystemController.class);
+    private static final Logger LOG = LoggerFactory.getLogger(SystemController.class);
 
     private final DataSource dataSource;
     private final ObjectProvider<StringRedisTemplate> redisProvider;
@@ -91,7 +91,7 @@ public class SystemController {
             long latency = (System.nanoTime() - started) / 1_000_000;
             return new DependencyStatus(valid ? "UP" : "DEGRADED", latency);
         } catch (Exception ex) {
-            log.warn("数据库健康检查失败", ex);
+            LOG.warn("数据库健康检查失败", ex);
             return new DependencyStatus("DOWN", -1);
         }
     }
@@ -108,7 +108,7 @@ public class SystemController {
             long latency = (System.nanoTime() - started) / 1_000_000;
             return new DependencyStatus("UP", latency);
         } catch (Exception ex) {
-            log.warn("Redis 健康检查失败", ex);
+            LOG.warn("Redis 健康检查失败", ex);
             return new DependencyStatus("DOWN", -1);
         }
     }

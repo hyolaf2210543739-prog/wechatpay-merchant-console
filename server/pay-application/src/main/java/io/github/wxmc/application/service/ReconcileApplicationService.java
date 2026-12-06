@@ -25,7 +25,6 @@ import io.github.wxmc.domain.order.OrderStatus;
 import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
 import io.github.wxmc.domain.reconcile.BillRow;
-import io.github.wxmc.domain.reconcile.BillSummary;
 import io.github.wxmc.domain.reconcile.BillType;
 import io.github.wxmc.domain.reconcile.DiffCode;
 import io.github.wxmc.domain.reconcile.ReconcileDiff;
@@ -57,7 +56,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 public class ReconcileApplicationService {
 
-    private static final Logger log = LoggerFactory.getLogger(ReconcileApplicationService.class);
+    private static final Logger LOG = LoggerFactory.getLogger(ReconcileApplicationService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int DIFF_BATCH_SIZE = 1000;
 
@@ -111,12 +110,12 @@ public class ReconcileApplicationService {
                 } catch (DomainException ex) {
                     failed++;
                     failures.add(merchant.merchantNo() + "/" + billType + ": " + ex.getMessage());
-                    log.warn("对账失败 merchant={} type={} date={} reason={}", merchant.merchantNo(), billType,
+                    LOG.warn("对账失败 merchant={} type={} date={} reason={}", merchant.merchantNo(), billType,
                         billDate, ex.getMessage());
                 } catch (RuntimeException ex) {
                     failed++;
                     failures.add(merchant.merchantNo() + "/" + billType + ": 未预期异常");
-                    log.error("对账异常 merchant={} type={} date={}", merchant.merchantNo(), billType, billDate, ex);
+                    LOG.error("对账异常 merchant={} type={} date={}", merchant.merchantNo(), billType, billDate, ex);
                 }
             }
         }

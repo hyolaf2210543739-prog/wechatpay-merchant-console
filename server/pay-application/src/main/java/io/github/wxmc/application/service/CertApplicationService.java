@@ -7,7 +7,6 @@ import io.github.wxmc.application.port.SecretCipher;
 import io.github.wxmc.domain.audit.AuditAction;
 import io.github.wxmc.domain.common.DomainException;
 import io.github.wxmc.domain.common.ErrorCodes;
-import io.github.wxmc.domain.merchant.Merchant;
 import io.github.wxmc.domain.merchant.MerchantCert;
 import io.github.wxmc.domain.rbac.DataScope;
 import io.github.wxmc.domain.security.SealedSecret;

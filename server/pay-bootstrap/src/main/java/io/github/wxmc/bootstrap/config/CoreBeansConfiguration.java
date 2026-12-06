@@ -7,7 +7,12 @@ import io.github.wxmc.application.port.ChannelRegistry;
 import io.github.wxmc.application.port.EventQueue;
 import io.github.wxmc.application.port.LiveMetricsCache;
 import io.github.wxmc.application.port.LoginAttemptStore;
+import io.github.wxmc.application.port.JsapiPayParamsPort;
 import io.github.wxmc.application.port.MerchantCertRepository;
+import io.github.wxmc.application.port.MiniProgramSessionPort;
+import io.github.wxmc.application.port.MpSessionTokenPort;
+import io.github.wxmc.application.port.MpUserRepository;
+import io.github.wxmc.application.port.NotifyUrlProvider;
 import io.github.wxmc.application.port.MerchantRepository;
 import io.github.wxmc.application.port.NotifyLogRepository;
 import io.github.wxmc.application.port.PasswordHasher;
@@ -25,6 +30,7 @@ import io.github.wxmc.application.service.AuthApplicationService;
 import io.github.wxmc.application.service.CallbackApplicationService;
 import io.github.wxmc.application.service.CertApplicationService;
 import io.github.wxmc.application.service.MaintenanceApplicationService;
+import io.github.wxmc.application.service.MiniProgramApplicationService;
 import io.github.wxmc.application.service.MerchantApplicationService;
 import io.github.wxmc.application.service.NotifyProcessingService;
 import io.github.wxmc.application.service.OrderApplicationService;
@@ -205,6 +211,30 @@ public class CoreBeansConfiguration {
             totpVerifier, tokenIssuer, secretCipher, auditService, clock);
     }
 
+    /**
+     * 回调地址由部署配置决定，前端无法指定（防 SSRF / 回调劫持）。
+     */
+    @Bean
+    public NotifyUrlProvider notifyUrlProvider(
+        @org.springframework.beans.factory.annotation.Value("${wxmc.wechat.notify-url-template:}")
+        String template) {
+        return merchantId -> template.replace("{merchantId}", String.valueOf(merchantId));
+    }
+
+    @Bean
+    public MiniProgramApplicationService miniProgramApplicationService(MerchantRepository merchantRepository,
+                                                                       MpUserRepository mpUserRepository,
+                                                                       MiniProgramSessionPort miniProgramSessionPort,
+                                                                       MpSessionTokenPort mpSessionTokenPort,
+                                                                       JsapiPayParamsPort jsapiPayParamsPort,
+                                                                       OrderApplicationService orderApplicationService,
+                                                                       PaymentOrderRepository paymentOrderRepository,
+                                                                       NotifyUrlProvider notifyUrlProvider, Clock clock) {
+        return new MiniProgramApplicationService(merchantRepository, mpUserRepository, miniProgramSessionPort,
+            mpSessionTokenPort, jsapiPayParamsPort, orderApplicationService, paymentOrderRepository,
+            notifyUrlProvider, clock);
+    }
+
     @Bean
     public UserAdminApplicationService userAdminApplicationService(UserRepository userRepository,
                                                                    SessionRepository sessionRepository,
@@ -226,10 +256,9 @@ public class CoreBeansConfiguration {
                                                                        CallbackApplicationService callbackService,
                                                                        AuditService auditService,
                                                                        EventQueue eventQueue,
-                                                                       ChannelRegistry channelRegistry,
                                                                        Clock clock) {
         return new MaintenanceApplicationService(paymentOrderRepository, merchantService, orderService,
             refundService, certService, reconcileService, reportService, notifyProcessing, callbackService,
-            auditService, eventQueue, channelRegistry, clock);
+            auditService, eventQueue, clock);
     }
 }

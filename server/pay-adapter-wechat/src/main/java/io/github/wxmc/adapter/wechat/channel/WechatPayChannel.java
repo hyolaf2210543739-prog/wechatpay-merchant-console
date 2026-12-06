@@ -319,7 +319,8 @@ public final class WechatPayChannel implements PayChannel {
         }
         requireText(context.appId(), "appId");
         requireText(context.merchantNo(), "merchantNo");
-        if (partnerMode(context) && !context.hasCompletePartnerParams()) {
+        if (context.partnerMode() && !context.hasCompletePartnerParams()) {
+            // 服务商/特约商户模式下缺 sp_mchid 会让请求打到错误的一侧，必须在发请求前拦住。
             throw new ChannelException("服务商/特约商户模式必须提供 sp_mchid 与 sub_mchid", "PARAM_ERROR", false);
         }
         return context;

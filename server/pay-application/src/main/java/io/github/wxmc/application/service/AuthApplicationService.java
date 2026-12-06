@@ -166,7 +166,7 @@ public class AuthApplicationService {
         enforceConcurrentSessionLimit(user, now);
         TokenIssuer.IssuedAccessToken access = tokenIssuer.issueAccessToken(user.id(), user.username(),
             java.util.Set.copyOf(user.roleCodes() == null ? java.util.List.of() : user.roleCodes()),
-            user.permissions(), user.dataScope());
+            user.permissions(), user.dataScope(), user.mfaEnabled());
         String newRefresh = newRefreshToken();
         sessions.insert(new SessionRepository.RefreshToken(0L, user.id(), AuditHasher.sha256Hex(newRefresh),
             session.familyId(), ip, userAgent, now, now.plus(REFRESH_TTL), null, false, null));

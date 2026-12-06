@@ -38,9 +38,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OrderController {
 
     private final OrderApplicationService orderService;
+    private final io.github.wxmc.application.port.NotifyUrlProvider notifyUrlProvider;
 
-    public OrderController(OrderApplicationService orderService) {
+    public OrderController(OrderApplicationService orderService,
+                           io.github.wxmc.application.port.NotifyUrlProvider notifyUrlProvider) {
         this.orderService = orderService;
+        this.notifyUrlProvider = notifyUrlProvider;
     }
 
     @GetMapping
@@ -72,9 +75,11 @@ public class OrderController {
     @RequirePermission(Permission.ORDER_MANUAL_FIX)
     public ApiResponse<PrepayView> create(@Valid @RequestBody CreateOrderRequest request,
                                           HttpServletRequest http) {
+        // 回调地址只由服务端配置决定：前端传 notify_url 等于把"钱到账后通知谁"交给调用方（SSRF / 回调劫持）
         CreateOrderCommand command = new CreateOrderCommand(request.merchantId(), request.storeId(),
             request.appId(), request.subAppId(), request.amountCents(), request.payMethod(),
-            request.description(), request.payerOpenId(), request.attach(), request.notifyUrl());
+            request.description(), request.payerOpenId(), request.attach(),
+            notifyUrlProvider.forMerchant(request.merchantId()));
         PrepayView view = orderService.createOrder(command, CurrentUser.dataScope(),
             AuditContexts.of(http));
         return ApiResponse.ok(view, TraceIdFilter.currentTraceId());
@@ -115,8 +120,7 @@ public class OrderController {
         @NotNull PayMethod payMethod,
         String description,
         String payerOpenId,
-        String attach,
-        String notifyUrl
+        String attach
     ) {
     }
 

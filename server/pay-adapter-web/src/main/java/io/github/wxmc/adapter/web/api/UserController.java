@@ -1,7 +1,6 @@
 package io.github.wxmc.adapter.web.api;
 
 import io.github.wxmc.adapter.web.security.AuditContexts;
-import io.github.wxmc.adapter.web.security.CurrentUser;
 import io.github.wxmc.adapter.web.security.RequirePermission;
 import io.github.wxmc.adapter.web.web.TraceIdFilter;
 import io.github.wxmc.application.port.UserRepository;

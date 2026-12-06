@@ -34,7 +34,7 @@ import org.slf4j.LoggerFactory;
  */
 public class NotifyProcessingService {
 
-    private static final Logger log = LoggerFactory.getLogger(NotifyProcessingService.class);
+    private static final Logger LOG = LoggerFactory.getLogger(NotifyProcessingService.class);
 
     private final NotifyLogRepository notifyLogs;
     private final PaymentOrderRepository orders;
@@ -78,7 +78,7 @@ public class NotifyProcessingService {
             task = codec.decode(record.decryptedBody());
         } catch (RuntimeException ex) {
             markProcessed(notifyLogId, "FAIL", record);
-            log.warn("回调任务解析失败 logId={} err={}", notifyLogId, ex.getMessage());
+            LOG.warn("回调任务解析失败 logId={} err={}", notifyLogId, ex.getMessage());
             return true;
         }
         Instant occurredAt = parseInstant(task.occurredAt());
@@ -90,11 +90,11 @@ public class NotifyProcessingService {
             return true;
         } catch (io.github.wxmc.domain.common.DomainException ex) {
             // 状态机拒绝（乱序回调）或并发冲突：留痕，交给重试/对账，不在这里"猜"
-            log.warn("回调处理失败 logId={} code={} msg={}", notifyLogId, ex.code(), ex.getMessage());
+            LOG.warn("回调处理失败 logId={} code={} msg={}", notifyLogId, ex.code(), ex.getMessage());
             markProcessed(notifyLogId, "FAIL", record);
             return true;
         } catch (RuntimeException ex) {
-            log.error("回调处理异常，将重试 logId={}", notifyLogId, ex);
+            LOG.error("回调处理异常，将重试 logId={}", notifyLogId, ex);
             return false;
         }
     }
@@ -102,7 +102,7 @@ public class NotifyProcessingService {
     private Outcome handlePayment(NotifyTask task, AuditContext context, Instant occurredAt) {
         Optional<PaymentOrder> maybeOrder = orders.findByOutTradeNo(task.outTradeNo());
         if (maybeOrder.isEmpty()) {
-            log.warn("回调对应的订单不存在（长款，待对账补录） outTradeNo={}", task.outTradeNo());
+            LOG.warn("回调对应的订单不存在（长款，待对账补录） outTradeNo={}", task.outTradeNo());
             return Outcome.FAIL;
         }
         PaymentOrder order = maybeOrder.orElseThrow();
@@ -122,7 +122,7 @@ public class NotifyProcessingService {
         }
         Optional<RefundOrder> maybeRefund = refunds.findByOutRefundNo(task.outRefundNo());
         if (maybeRefund.isEmpty()) {
-            log.warn("退款回调对应的退款单不存在 outRefundNo={}", task.outRefundNo());
+            LOG.warn("退款回调对应的退款单不存在 outRefundNo={}", task.outRefundNo());
             return Outcome.FAIL;
         }
         RefundOrder refund = maybeRefund.orElseThrow();
@@ -166,7 +166,7 @@ public class NotifyProcessingService {
     private void markProcessed(long id, String result, NotifyLogRepository.NotifyLogRecord record) {
         notifyLogs.markProcessed(id, result, clock.instant());
         if (!"SUCCESS".equals(result) && !"DUPLICATE".equals(result)) {
-            log.info("回调 {} 标记为 {}（retry={}）", id, result, record.retryCount());
+            LOG.info("回调 {} 标记为 {}（retry={}）", id, result, record.retryCount());
         }
     }
 

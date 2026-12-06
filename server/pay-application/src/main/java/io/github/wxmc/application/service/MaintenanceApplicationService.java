@@ -5,11 +5,7 @@ import io.github.wxmc.application.port.EventQueue;
 import io.github.wxmc.application.port.PaymentOrderRepository;
 import io.github.wxmc.domain.audit.AuditHasher;
 import io.github.wxmc.domain.channel.ChannelException;
-import io.github.wxmc.domain.channel.ChannelOrderQuery;
-import io.github.wxmc.domain.channel.PayChannel;
 import io.github.wxmc.domain.common.DomainException;
-import io.github.wxmc.domain.merchant.Merchant;
-import io.github.wxmc.domain.order.OrderSource;
 import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
 import java.time.Clock;
@@ -28,7 +24,7 @@ import org.slf4j.LoggerFactory;
  */
 public class MaintenanceApplicationService {
 
-    private static final Logger log = LoggerFactory.getLogger(MaintenanceApplicationService.class);
+    private static final Logger LOG = LoggerFactory.getLogger(MaintenanceApplicationService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     /** PAYING 超过该时长仍未终态 → 主动查单（秒级核对的第一步）。 */
     private static final Duration STUCK_THRESHOLD = Duration.ofSeconds(60);
@@ -46,7 +42,6 @@ public class MaintenanceApplicationService {
     private final CallbackApplicationService callbackService;
     private final AuditService audit;
     private final EventQueue queue;
-    private final io.github.wxmc.application.port.ChannelRegistry channels;
     private final Clock clock;
 
     public MaintenanceApplicationService(PaymentOrderRepository orders, MerchantApplicationService merchants,
@@ -56,8 +51,7 @@ public class MaintenanceApplicationService {
                                           ReportApplicationService reportService,
                                           NotifyProcessingService notifyProcessing,
                                           CallbackApplicationService callbackService, AuditService audit,
-                                          EventQueue queue, io.github.wxmc.application.port.ChannelRegistry channels,
-                                          Clock clock) {
+                                          EventQueue queue, Clock clock) {
         this.orders = orders;
         this.merchants = merchants;
         this.orderService = orderService;
@@ -69,7 +63,6 @@ public class MaintenanceApplicationService {
         this.callbackService = callbackService;
         this.audit = audit;
         this.queue = queue;
-        this.channels = channels;
         this.clock = clock;
     }
 
@@ -89,7 +82,7 @@ public class MaintenanceApplicationService {
                 }
                 processed++;
             } catch (RuntimeException ex) {
-                log.error("回调队列消费失败 messageId={}", message.id(), ex);
+                LOG.error("回调队列消费失败 messageId={}", message.id(), ex);
             }
         }
         return processed;
@@ -103,17 +96,14 @@ public class MaintenanceApplicationService {
         int handled = 0;
         for (PaymentOrder order : orders.findStuckPaying(clock.instant().minus(STUCK_THRESHOLD), limit)) {
             try {
-                Merchant merchant = merchants.get(order.merchantId(), DataScope.all());
-                PayChannel channel = channels.resolve(order.channel(), merchant.id(), order.appId(),
-                    order.subAppId());
-                ChannelOrderQuery query = channel.query(order.outTradeNo(), merchants.channelContext(merchant));
-                orderService.applyQueryResult(order, query, OrderSource.QUERY, context);
+                // 复用订单服务的"查单并应用结果"，避免补偿任务自己再实现一遍状态机驱动
+                orderService.syncFromChannel(order.outTradeNo(), DataScope.all(), context);
                 handled++;
             } catch (ChannelException ex) {
-                log.warn("查单失败 outTradeNo={} retryable={} reason={}", order.outTradeNo(), ex.retryable(),
+                LOG.warn("查单失败 outTradeNo={} retryable={} reason={}", order.outTradeNo(), ex.retryable(),
                     ex.getMessage());
             } catch (DomainException ex) {
-                log.warn("查单补偿被状态机拒绝 outTradeNo={} code={} msg={}", order.outTradeNo(), ex.code(),
+                LOG.warn("查单补偿被状态机拒绝 outTradeNo={} code={} msg={}", order.outTradeNo(), ex.code(),
                     ex.getMessage());
             }
         }
@@ -134,7 +124,7 @@ public class MaintenanceApplicationService {
                 orderService.close(order.outTradeNo(), "超时未支付", DataScope.all(), context);
                 closed++;
             } catch (DomainException ex) {
-                log.info("关单跳过 outTradeNo={} code={} msg={}", order.outTradeNo(), ex.code(), ex.getMessage());
+                LOG.info("关单跳过 outTradeNo={} code={} msg={}", order.outTradeNo(), ex.code(), ex.getMessage());
             }
         }
         return closed;
@@ -159,7 +149,7 @@ public class MaintenanceApplicationService {
     public io.github.wxmc.application.dto.ReconcileRunResult reconcileDaily(LocalDate billDate) {
         io.github.wxmc.application.dto.ReconcileRunResult result =
             reconcileService.runDaily(billDate, AuditContext.system("job-reconcile"));
-        log.info("对账完成 date={} created={} success={} failed={} diffs={}", billDate, result.batchesCreated(),
+        LOG.info("对账完成 date={} created={} success={} failed={} diffs={}", billDate, result.batchesCreated(),
             result.batchesSucceeded(), result.batchesFailed(), result.diffCount());
         return result;
     }
@@ -177,7 +167,7 @@ public class MaintenanceApplicationService {
         var to = from.plus(Duration.ofDays(1));
         AuditHasher.ChainVerification verification = audit.verifyChain(from, to);
         if (!verification.valid()) {
-            log.error("审计链断裂（P0）: {}", verification.reason());
+            LOG.error("审计链断裂（P0）: {}", verification.reason());
         }
         return verification;
     }

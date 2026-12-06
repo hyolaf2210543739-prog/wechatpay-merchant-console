@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.wxmc.adapter.web.config.WxmcSecurityProperties;
 import io.github.wxmc.adapter.web.idempotency.IdempotencyFilter;
 import io.github.wxmc.adapter.web.ratelimit.RateLimitFilter;
+import io.github.wxmc.adapter.web.web.RequestSizeLimitFilter;
 import io.github.wxmc.application.support.IdempotencyService;
 import org.springframework.boot.autoconfigure.security.SecurityProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -24,6 +25,17 @@ import org.springframework.core.Ordered;
  */
 @Configuration(proxyBeanMethods = false)
 public class WebFilterConfiguration {
+
+    @Bean
+    public FilterRegistrationBean<RequestSizeLimitFilter> requestSizeLimitFilterRegistration(
+        ObjectMapper objectMapper) {
+        FilterRegistrationBean<RequestSizeLimitFilter> registration =
+            new FilterRegistrationBean<>(new RequestSizeLimitFilter(objectMapper));
+        registration.addUrlPatterns("/api/*", "/notify/*");
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 5);
+        registration.setName("requestSizeLimitFilter");
+        return registration;
+    }
 
     @Bean
     public FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(

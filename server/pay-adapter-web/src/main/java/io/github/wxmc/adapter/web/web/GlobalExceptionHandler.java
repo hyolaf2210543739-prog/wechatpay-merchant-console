@@ -31,16 +31,16 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
-    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     @ExceptionHandler(DomainException.class)
     public ResponseEntity<ApiResponse<Void>> handleDomain(DomainException ex, HttpServletRequest request) {
         String traceId = TraceIdFilter.currentTraceId();
         HttpStatus status = mapStatus(ex.code());
         if (status.is5xxServerError()) {
-            log.error("领域异常 code={} path={} trace={}", ex.code(), request.getRequestURI(), traceId, ex);
+            LOG.error("领域异常 code={} path={} trace={}", ex.code(), request.getRequestURI(), traceId, ex);
         } else {
-            log.info("业务拒绝 code={} msg={} path={} trace={}", ex.code(), ex.getMessage(),
+            LOG.info("业务拒绝 code={} msg={} path={} trace={}", ex.code(), ex.getMessage(),
                 request.getRequestURI(), traceId);
         }
         return ResponseEntity.status(status).body(ApiResponse.fail(ex.code(), ex.getMessage(), traceId));
@@ -82,42 +82,53 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleUnknown(Exception ex, HttpServletRequest request) {
         String traceId = TraceIdFilter.currentTraceId();
-        log.error("未处理异常 path={} trace={}", request.getRequestURI(), traceId, ex);
+        LOG.error("未处理异常 path={} trace={}", request.getRequestURI(), traceId, ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
             .body(ApiResponse.internalError(traceId));
     }
 
     /**
-     * 错误码 → HTTP 状态。分段规则见 {@link ErrorCodes}。
+     * 需要特殊 HTTP 语义的错误码（其余按分段兜底）。
+     *
+     * <p>用查表而不是一长串 if：错误码会持续增加，
+     * 每加一条都改逻辑分支既易错也难看懂（本方法曾因此触发圈复杂度门禁）。</p>
+     */
+    private static final java.util.Map<String, HttpStatus> SPECIAL_STATUS = java.util.Map.ofEntries(
+        java.util.Map.entry(ErrorCodes.INTERNAL_ERROR, HttpStatus.INTERNAL_SERVER_ERROR),
+        java.util.Map.entry(ErrorCodes.UNAUTHENTICATED, HttpStatus.UNAUTHORIZED),
+        java.util.Map.entry(ErrorCodes.MFA_REQUIRED, HttpStatus.UNAUTHORIZED),
+        java.util.Map.entry(ErrorCodes.TOKEN_REUSED, HttpStatus.UNAUTHORIZED),
+        java.util.Map.entry(ErrorCodes.FORBIDDEN, HttpStatus.FORBIDDEN),
+        java.util.Map.entry(ErrorCodes.PERMISSION_DENIED, HttpStatus.FORBIDDEN),
+        java.util.Map.entry(ErrorCodes.DATA_SCOPE_DENIED, HttpStatus.FORBIDDEN),
+        java.util.Map.entry(ErrorCodes.RATE_LIMITED, HttpStatus.TOO_MANY_REQUESTS),
+        java.util.Map.entry(ErrorCodes.LOGIN_LOCKED, HttpStatus.TOO_MANY_REQUESTS),
+        java.util.Map.entry(ErrorCodes.MFA_INVALID, HttpStatus.TOO_MANY_REQUESTS),
+        java.util.Map.entry(ErrorCodes.IDEMPOTENCY_CONFLICT, HttpStatus.CONFLICT),
+        java.util.Map.entry(ErrorCodes.ORDER_ALREADY_PAID, HttpStatus.CONFLICT),
+        java.util.Map.entry(ErrorCodes.ORDER_DUPLICATED, HttpStatus.CONFLICT),
+        java.util.Map.entry(ErrorCodes.REFUND_DUPLICATED, HttpStatus.CONFLICT),
+        java.util.Map.entry(ErrorCodes.RECONCILE_ALREADY_CLOSED, HttpStatus.CONFLICT),
+        java.util.Map.entry(ErrorCodes.NOT_FOUND, HttpStatus.NOT_FOUND),
+        java.util.Map.entry(ErrorCodes.MERCHANT_NOT_FOUND, HttpStatus.NOT_FOUND),
+        java.util.Map.entry(ErrorCodes.ORDER_NOT_FOUND, HttpStatus.NOT_FOUND),
+        java.util.Map.entry(ErrorCodes.REFUND_NOT_FOUND, HttpStatus.NOT_FOUND),
+        java.util.Map.entry(ErrorCodes.RECONCILE_BATCH_NOT_FOUND, HttpStatus.NOT_FOUND),
+        java.util.Map.entry(ErrorCodes.RECONCILE_DIFF_NOT_FOUND, HttpStatus.NOT_FOUND));
+
+    /**
+     * 错误码 → HTTP 状态（分段规则见 {@link ErrorCodes}）。
      */
     static HttpStatus mapStatus(String code) {
-        if (code == null) {
+        if (code == null || code.length() < 5) {
             return HttpStatus.INTERNAL_SERVER_ERROR;
         }
-        if (code.equals(ErrorCodes.UNAUTHENTICATED) || code.equals(ErrorCodes.MFA_REQUIRED)
-            || code.equals(ErrorCodes.TOKEN_REUSED)) {
-            return HttpStatus.UNAUTHORIZED;
+        HttpStatus special = SPECIAL_STATUS.get(code);
+        if (special != null) {
+            return special;
         }
-        if (code.equals(ErrorCodes.FORBIDDEN) || code.equals(ErrorCodes.PERMISSION_DENIED)
-            || code.equals(ErrorCodes.DATA_SCOPE_DENIED)) {
-            return HttpStatus.FORBIDDEN;
-        }
-        if (code.equals(ErrorCodes.RATE_LIMITED) || code.equals(ErrorCodes.LOGIN_LOCKED)
-            || code.equals(ErrorCodes.MFA_INVALID)) {
-            return HttpStatus.TOO_MANY_REQUESTS;
-        }
-        if (code.equals(ErrorCodes.IDEMPOTENCY_CONFLICT) || code.equals(ErrorCodes.ORDER_ALREADY_PAID)
-            || code.equals(ErrorCodes.ORDER_DUPLICATED) || code.equals(ErrorCodes.REFUND_DUPLICATED)
-            || code.equals(ErrorCodes.RECONCILE_ALREADY_CLOSED)) {
-            return HttpStatus.CONFLICT;
-        }
-        if (code.endsWith("01") && code.startsWith("3")) {
-            // 30001 ORDER_NOT_FOUND 这一类"查不到"
-            return HttpStatus.NOT_FOUND;
-        }
-        return switch (code.substring(0, 1)) {
-            case "1" -> code.equals(ErrorCodes.NOT_FOUND) ? HttpStatus.NOT_FOUND : HttpStatus.BAD_REQUEST;
-            case "2", "3", "4", "5", "6", "7" -> HttpStatus.BAD_REQUEST;
+        return switch (code.charAt(0)) {
+            case '1', '2', '3', '4', '5', '6', '7' -> HttpStatus.BAD_REQUEST;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
     }
