@@ -59,7 +59,7 @@
     <tomcat.version>10.1.62</tomcat.version>
     <netty.version>4.1.141.Final</netty.version>
     <jackson-bom.version>2.23.0</jackson-bom.version>
-    <jjwt.version>0.12.6</jjwt.version>
+    <jjwt.version>0.13.0</jjwt.version>
     <bouncycastle.version>1.87</bouncycastle.version>
     <jacoco.version>0.8.12</jacoco.version>
     <spotbugs.version>4.8.6.4</spotbugs.version>
