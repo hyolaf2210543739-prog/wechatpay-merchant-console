@@ -127,11 +127,18 @@ public class NotifyProcessingService {
         }
         RefundOrder refund = maybeRefund.orElseThrow();
         ChannelRefundResult result = new ChannelRefundResult(task.resourceId(),
-            mapRefundState(task.tradeState()), null, null);
+            mapRefundState(task.refundState() != null ? task.refundState() : task.tradeState()), null, null);
         refundService.applyChannelResult(refund.id(), result, OrderSource.CALLBACK, context);
         return Outcome.SUCCESS;
     }
 
+    /**
+     * 退款状态归一。
+     *
+     * <p>优先使用适配层给出的 {@code refundState}（来自渠道的 {@code refund_status}）；
+     * 没有时退化为按交易状态猜——但"猜"永远只是兜底，不能当主路径：
+     * 把 CLOSED 误判成 PROCESSING 会让退款永远停在在途，占用可退余额。</p>
+     */
     private RefundState mapRefundState(String rawState) {
         if (rawState == null) {
             return RefundState.PROCESSING;

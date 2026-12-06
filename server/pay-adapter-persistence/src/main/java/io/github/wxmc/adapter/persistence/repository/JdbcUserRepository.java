@@ -295,8 +295,10 @@ public class JdbcUserRepository extends AbstractJdbcRepository implements UserRe
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("codes", List.copyOf(roleCodes));
         namedJdbc.query("SELECT r.role_code, rp.permission_code FROM sys_role_permission rp "
             + "JOIN sys_role r ON r.id = rp.role_id WHERE r.role_code IN (:codes)", params, rs -> {
-                parsePermission(rs.getString("permission_code")).ifPresent(permission ->
-                    result.computeIfAbsent(rs.getString("role_code"), key -> new LinkedHashSet<>()).add(permission));
+                String roleCode = rs.getString("role_code");
+                String permissionCode = rs.getString("permission_code");
+                parsePermission(permissionCode).ifPresent(permission ->
+                    result.computeIfAbsent(roleCode, key -> new LinkedHashSet<>()).add(permission));
             });
         return result;
     }

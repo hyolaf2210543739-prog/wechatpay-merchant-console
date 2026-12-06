@@ -7,7 +7,7 @@
 --   （CI 里没有、跑得慢、数据互相污染）。所以用 H2 的 MySQL 兼容模式承载同一份
 --   表结构，把 SQL 的真实执行路径覆盖住。
 --
--- 与 db/migration/V1__init_schema.sql 的一致性由 SchemaParityTest 守住：
+-- 与 db/migration/V*__*.sql（V1 建表 + V4 加列）的一致性由 SchemaParityTest 守住：
 --   表名集合、每张表的列名集合必须完全一致（只看结构与名字，不看类型）。
 -- 类型映射规则：
 --   DATETIME(3) → TIMESTAMP(3)   TINYINT(1) → TINYINT   MEDIUMTEXT/TEXT/JSON → CLOB
@@ -32,6 +32,14 @@ CREATE TABLE merchant (
     fee_rate_bp          INT           NOT NULL DEFAULT 60,
     contact_name         VARCHAR(64)   NULL,
     contact_phone_cipher VARBINARY(512) NULL,
+    api_v3_key_cipher    CLOB          NULL,
+    api_v3_key_wrapped_dek CLOB        NULL,
+    api_v3_key_kek_id    VARCHAR(64)   NULL,
+    api_v3_key_version   INT           NULL,
+    app_secret_cipher    CLOB          NULL,
+    app_secret_wrapped_dek CLOB        NULL,
+    app_secret_kek_id    VARCHAR(64)   NULL,
+    app_secret_version   INT           NULL,
     disabled_reason      VARCHAR(255)  NULL,
     version              INT           NOT NULL DEFAULT 0,
     created_at           TIMESTAMP(3)  NOT NULL,

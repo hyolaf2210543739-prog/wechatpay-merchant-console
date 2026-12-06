@@ -152,6 +152,13 @@ public class JdbcPaymentOrderRepository extends AbstractJdbcRepository implement
     }
 
     @Override
+    public Optional<PaymentOrder> findById(long id) {
+        List<PaymentOrder> rows = jdbc.query("SELECT " + COLUMNS + " FROM payment_order WHERE id = ?",
+            this::mapRow, id);
+        return rows.stream().findFirst();
+    }
+
+    @Override
     public Optional<PaymentOrder> findByIdForUpdate(long id) {
         // 退款/改单必须加行锁：可退余额的判定与占用之间不能有窗口，否则并发退款会超额
         List<PaymentOrder> rows = jdbc.query("SELECT " + COLUMNS + " FROM payment_order WHERE id = ? FOR UPDATE",

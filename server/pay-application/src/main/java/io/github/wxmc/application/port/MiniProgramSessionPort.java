@@ -27,5 +27,25 @@ public interface MiniProgramSessionPort {
      * @param unionid    同一开放平台下才存在
      */
     record SessionResult(String appId, String openid, String unionid, String sessionKey) {
+
+        /**
+         * 打印时脱敏。
+         *
+         * <p>record 的默认 {@code toString} 会带出 sessionKey —— 一旦有人
+         * {@code LOG.info("{}", result)}，会话密钥就进了日志，用户数据等同可解密
+         * （企划书 10.7）。默认脱敏比"记得别打日志"可靠。</p>
+         */
+        @Override
+        public String toString() {
+            return "SessionResult[appId=" + appId + ", openid=" + mask(openid) + ", unionid="
+                + (unionid == null ? "null" : "present") + ", sessionKey=<redacted>]";
+        }
+
+        private static String mask(String openid) {
+            if (openid == null || openid.length() <= 10) {
+                return "***";
+            }
+            return openid.substring(0, 6) + "****" + openid.substring(openid.length() - 4);
+        }
     }
 }

@@ -10,7 +10,6 @@ import io.github.wxmc.application.port.PaymentOrderRepository;
 import io.github.wxmc.application.port.ReconcileRepository;
 import io.github.wxmc.application.support.ReconcileDiffAction;
 import io.github.wxmc.domain.audit.AuditAction;
-import io.github.wxmc.domain.audit.AuditHasher;
 import io.github.wxmc.domain.channel.BillQuery;
 import io.github.wxmc.domain.channel.ChannelBillFile;
 import io.github.wxmc.domain.channel.PayChannel;
@@ -138,7 +137,8 @@ public class ReconcileApplicationService {
             merchant.id(), merchant.appId(), merchant.subAppId());
         ChannelBillFile billFile = channel.downloadBill(
             new BillQuery(merchants.channelContext(merchant), billType, billDate));
-        String sha256 = AuditHasher.sha256Hex(new String(billFile.content(), java.nio.charset.StandardCharsets.ISO_8859_1));
+        // 对原始字节取哈希，而不是对解码后的字符串：否则编码差异会让"事后复核"失效
+        String sha256 = billFile.sha256();
         Instant now = clock.instant();
 
         long batchId = tx.execute(status -> {

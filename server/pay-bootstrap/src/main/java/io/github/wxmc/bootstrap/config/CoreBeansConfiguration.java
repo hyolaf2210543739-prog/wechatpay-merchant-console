@@ -9,6 +9,7 @@ import io.github.wxmc.application.port.LiveMetricsCache;
 import io.github.wxmc.application.port.LoginAttemptStore;
 import io.github.wxmc.application.port.JsapiPayParamsPort;
 import io.github.wxmc.application.port.MerchantCertRepository;
+import io.github.wxmc.application.port.MerchantSecretRepository;
 import io.github.wxmc.application.port.MiniProgramSessionPort;
 import io.github.wxmc.application.port.MpSessionTokenPort;
 import io.github.wxmc.application.port.MpUserRepository;
@@ -32,6 +33,7 @@ import io.github.wxmc.application.service.CertApplicationService;
 import io.github.wxmc.application.service.MaintenanceApplicationService;
 import io.github.wxmc.application.service.MiniProgramApplicationService;
 import io.github.wxmc.application.service.MerchantApplicationService;
+import io.github.wxmc.application.service.MerchantSecretApplicationService;
 import io.github.wxmc.application.service.NotifyProcessingService;
 import io.github.wxmc.application.service.OrderApplicationService;
 import io.github.wxmc.application.service.PaymentStateRecorder;
@@ -110,6 +112,17 @@ public class CoreBeansConfiguration {
                                                                  TransactionTemplate transactionTemplate,
                                                                  Clock clock) {
         return new MerchantApplicationService(merchantRepository, merchantCertRepository, auditService,
+            transactionTemplate, clock);
+    }
+
+    @Bean
+    public MerchantSecretApplicationService merchantSecretApplicationService(MerchantRepository merchantRepository,
+                                                                             MerchantSecretRepository secretRepository,
+                                                                             SecretCipher secretCipher,
+                                                                             AuditService auditService,
+                                                                             TransactionTemplate transactionTemplate,
+                                                                             Clock clock) {
+        return new MerchantSecretApplicationService(merchantRepository, secretRepository, secretCipher, auditService,
             transactionTemplate, clock);
     }
 

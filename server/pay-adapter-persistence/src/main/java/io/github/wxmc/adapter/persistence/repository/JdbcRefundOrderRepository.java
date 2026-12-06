@@ -199,6 +199,28 @@ public class JdbcRefundOrderRepository extends AbstractJdbcRepository implements
     }
 
     @Override
+    public List<RefundAggregateRow> aggregateSuccessByMerchant(Instant fromInclusive, Instant toExclusive,
+                                                               List<Long> merchantIds) {
+        if (merchantIds == null || merchantIds.isEmpty()) {
+            return List.of();
+        }
+        // 只用 SUCCESS 的单据：失败/在途退款没有真实资金流出，进报表会虚增退款额
+        SqlWhere where = SqlWhere.create()
+            .andIn("merchant_id", "merchantIds", merchantIds)
+            .andEq("status", "status", RefundStatus.SUCCESS.name())
+            .andAtLeast("finished_at", "fromTime", UtcTimes.toDb(fromInclusive))
+            .andBefore("finished_at", "toTime", UtcTimes.toDb(toExclusive));
+        return namedJdbc.query("SELECT merchant_id, store_id, COUNT(*) AS refund_count, "
+                + "COALESCE(SUM(amount), 0) AS amount_sum FROM refund_order" + where.sql()
+                + " GROUP BY merchant_id, store_id",
+            where.params(), (rs, rowNum) -> new RefundAggregateRow(
+                rs.getLong("merchant_id"),
+                UtcTimes.readNullableLong(rs, "store_id"),
+                rs.getLong("refund_count"),
+                rs.getLong("amount_sum")));
+    }
+
+    @Override
     public long countByStatus(RefundStatus status, Instant fromInclusive, Instant toExclusive) {
         Long count = jdbc.queryForObject("SELECT COUNT(*) FROM refund_order WHERE status = ? "
                 + "AND created_at >= ? AND created_at < ?", Long.class,

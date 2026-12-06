@@ -95,7 +95,8 @@ public class CallbackApplicationService {
             event.outTradeNo(), event.transactionId(), event.outRefundNo(),
             event.tradeState() == null ? "UNKNOWN" : event.tradeState().name(),
             moneyOf(event.amount()), moneyOf(event.paidAmount()), moneyOf(event.refundAmount()),
-            event.payerOpenId(), String.valueOf(event.occurredAt()));
+            event.payerOpenId(), String.valueOf(event.occurredAt()),
+            event.refundState() == null ? null : event.refundState().name());
 
         Optional<Long> logId = notifyLogs.insertIfAbsent(new NotifyLogRepository.NotifyLogRecord(0, traceId,
             merchantId, event.dedupKey(), event.eventType(), event.outTradeNo(), event.transactionId(),

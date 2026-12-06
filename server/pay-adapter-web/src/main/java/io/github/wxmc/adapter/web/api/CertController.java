@@ -6,6 +6,7 @@ import io.github.wxmc.adapter.web.security.RequirePermission;
 import io.github.wxmc.adapter.web.web.TraceIdFilter;
 import io.github.wxmc.application.port.PlatformCertPort;
 import io.github.wxmc.application.service.CertApplicationService;
+import io.github.wxmc.application.service.MerchantSecretApplicationService;
 import io.github.wxmc.domain.rbac.Permission;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -29,10 +30,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class CertController {
 
     private final CertApplicationService certService;
+    private final MerchantSecretApplicationService secretService;
     private final PlatformCertPort platformCerts;
 
-    public CertController(CertApplicationService certService, PlatformCertPort platformCerts) {
+    public CertController(CertApplicationService certService, MerchantSecretApplicationService secretService,
+                          PlatformCertPort platformCerts) {
         this.certService = certService;
+        this.secretService = secretService;
         this.platformCerts = platformCerts;
     }
 
@@ -54,6 +58,44 @@ public class CertController {
     @RequirePermission(Permission.CERT_MANAGE)
     public ApiResponse<Integer> refreshPlatformCerts() {
         return ApiResponse.ok(platformCerts.refreshNow(), TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 配置商户 APIv3 密钥（回调解密与应答解密都依赖它，长度必须 32 字节）。
+     */
+    @PostMapping("/merchants/{merchantId}/api-v3-key")
+    @RequirePermission(Permission.CERT_MANAGE)
+    public ApiResponse<Void> setApiV3Key(@PathVariable long merchantId,
+                                        @Valid @RequestBody SecretRequest request, HttpServletRequest http) {
+        secretService.setApiV3Key(merchantId, request.secret(), CurrentUser.dataScope(),
+            AuditContexts.of(http));
+        return ApiResponse.ok(null, TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 配置小程序 AppSecret（{@code jscode2session} 与 access_token 需要）。
+     */
+    @PostMapping("/merchants/{merchantId}/app-secret")
+    @RequirePermission(Permission.CERT_MANAGE)
+    public ApiResponse<Void> setAppSecret(@PathVariable long merchantId,
+                                         @Valid @RequestBody SecretRequest request, HttpServletRequest http) {
+        secretService.setAppSecret(merchantId, request.secret(), CurrentUser.dataScope(),
+            AuditContexts.of(http));
+        return ApiResponse.ok(null, TraceIdFilter.currentTraceId());
+    }
+
+    /**
+     * 密钥配置状态（只回答"配没配"，绝不回显任何密钥内容）。
+     */
+    @GetMapping("/merchants/{merchantId}/secrets/status")
+    @RequirePermission(Permission.CERT_MANAGE)
+    public ApiResponse<java.util.Map<String, Boolean>> secretStatus(@PathVariable long merchantId) {
+        return ApiResponse.ok(secretService.status(merchantId, CurrentUser.dataScope()),
+            TraceIdFilter.currentTraceId());
+    }
+
+    /** 密钥写入请求（仅接受明文，服务端立即信封加密）。 */
+    public record SecretRequest(@NotBlank String secret) {
     }
 
     /** 吊销请求。 */

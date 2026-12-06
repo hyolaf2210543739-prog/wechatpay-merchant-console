@@ -23,6 +23,8 @@ public record NotifyTask(
     long paidAmountCents,
     long refundAmountCents,
     String payerOpenId,
-    String occurredAt
+    String occurredAt,
+    /* 退款类回调的标准化退款状态（SUCCESS/CLOSED/ABNORMAL/PROCESSING），交易类为 null。 */
+    String refundState
 ) {
 }

@@ -97,6 +97,11 @@ public class OrderApplicationService {
                 "商户当前状态为 " + merchant.status() + "，不允许下单");
         }
         Money amount = Money.ofAmount(command.amountCents());
+        // 金额为 0 的订单在渠道侧是无意义的（企划书 7.1 金额单位是分，0 分等于白送一个单号），
+        // 必须在本地就拒掉：否则会留下"永远付不了"的脏单，且要等对账才能发现（缺陷 D-1）。
+        if (!amount.isPositive()) {
+            throw new DomainException(ErrorCodes.ORDER_AMOUNT_INVALID, "订单金额必须大于 0");
+        }
         if (command.payMethod().requiresOpenId()
             && (command.payerOpenId() == null || command.payerOpenId().isBlank())) {
             throw new DomainException(ErrorCodes.PARAM_INVALID, "JSAPI 支付必须提供 payerOpenId");

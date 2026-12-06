@@ -92,6 +92,12 @@ public class RefundApplicationService {
         RefundOrder created = tx.execute(status -> {
             PaymentOrder order = orders.findByIdForUpdate(snapshot.id())
                 .orElseThrow(() -> new DomainException(ErrorCodes.ORDER_NOT_FOUND, "订单不存在"));
+            // 先判状态再判余额：未支付的单退款应得到"状态不允许"（30003）而不是"余额不足"（40002），
+            // 否则前端会把状态问题误读成金额问题（领域侧 PaymentOrder.requestRefund 的注释也是这个要求）。
+            if (!order.status().isPaidLike()) {
+                throw new DomainException(ErrorCodes.ORDER_STATE_ILLEGAL,
+                    "当前状态 " + order.status() + " 不允许发起退款");
+            }
             Money available = availableForRefund(order);
             if (amount.isGreaterThan(available)) {
                 throw new DomainException(ErrorCodes.REFUND_AMOUNT_EXCEEDED,

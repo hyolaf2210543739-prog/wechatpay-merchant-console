@@ -23,4 +23,25 @@ public record ChannelBillFile(
     public ChannelBillFile {
         content = content.clone();
     }
+
+    /**
+     * 原文件 SHA-256（对"原始字节"计算，而不是对解码后的字符串）。
+     *
+     * <p>对字符串计算会因编码/换行规范化而得出与文件不同的哈希，
+     * 事后复核就无法证明"我们存的正是当时下载的那一份"（企划书 13.2 第 3 步）。</p>
+     */
+    public String sha256() {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hashed = digest.digest(content);
+            StringBuilder sb = new StringBuilder(hashed.length * 2);
+            for (byte b : hashed) {
+                sb.append(String.format("%02x", b & 0xFF));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new io.github.wxmc.domain.common.DomainException(io.github.wxmc.domain.common.ErrorCodes.INTERNAL_ERROR,
+                "当前 JRE 不支持 SHA-256");
+        }
+    }
 }

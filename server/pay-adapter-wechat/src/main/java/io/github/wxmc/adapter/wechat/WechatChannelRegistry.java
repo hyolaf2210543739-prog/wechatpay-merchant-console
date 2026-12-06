@@ -3,6 +3,7 @@ package io.github.wxmc.adapter.wechat;
 import io.github.wxmc.adapter.wechat.cert.PlatformCertManager;
 import io.github.wxmc.adapter.wechat.channel.WechatPayChannel;
 import io.github.wxmc.adapter.wechat.credential.MerchantCredentialProvider;
+import io.github.wxmc.adapter.wechat.credential.WechatCredentialCache;
 import io.github.wxmc.adapter.wechat.credential.WechatMerchantCredential;
 import io.github.wxmc.adapter.wechat.http.WechatHttpClient;
 import io.github.wxmc.application.port.ChannelRegistry;
@@ -109,7 +110,7 @@ public final class WechatChannelRegistry implements ChannelRegistry {
     /** 失效某商户的渠道客户端与凭据缓存（证书轮换、密钥重置、鉴权失败后调用）。 */
     public void invalidate(long merchantId) {
         boolean removedChannel = channels.remove(merchantId) != null;
-        if (credentialProvider instanceof io.github.wxmc.adapter.wechat.credential.WechatCredentialCache cache) {
+        if (credentialProvider instanceof WechatCredentialCache cache) {
             cache.invalidate(merchantId);
         }
         certManager.clear(merchantId);
@@ -121,7 +122,7 @@ public final class WechatChannelRegistry implements ChannelRegistry {
     public void invalidateAll() {
         channels.clear();
         locks.clear();
-        if (credentialProvider instanceof io.github.wxmc.adapter.wechat.credential.WechatCredentialCache cache) {
+        if (credentialProvider instanceof WechatCredentialCache cache) {
             cache.invalidateAll();
         }
         certManager.clearAll();

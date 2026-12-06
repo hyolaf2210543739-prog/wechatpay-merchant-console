@@ -65,6 +65,7 @@ public final class RedisEventQueue implements EventQueue {
     }
 
     @Override
+    @SuppressWarnings({"unchecked", "varargs"})
     public List<EventMessage> poll(String topic, String consumerGroup, int maxCount, Duration visibilityTimeout) {
         if (maxCount <= 0) {
             return List.of();
