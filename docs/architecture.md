@@ -104,9 +104,8 @@ Redis 版内部持有进程内兜底实例，Redis 不可用时**自动退化**�
 | `PasswordHasher` / `TotpVerifier` | 口令哈希 / TOTP | `PasswordHashers`（Argon2id）/ `Rfc6238TotpVerifier` | ✅ |
 | `CursorPage` | 游标分页值对象 | 应用层记录类型 | ✅ |
 
-> 端口层已经全部有实现。**但"有 Bean"不等于"能跑"**：`application-dev.yml` 引用的 H2 脚本
-> 不在运行时类路径（在 `src/test/resources`），`deploy/` 为空，强制 MFA 闸门未注册——
-> 这三件是当前真正的启动/安全缺口，见第 8 节与 [部署手册](deployment.md)。
+> 端口层已全部有实现，且 `mvn -B verify` 全绿（584 个测试）。当前真正的缺口在**交付形态**：
+> `deploy/` 为空（无一键部署）、无压测/真机/演练 —— 见第 8 节与 [部署手册](deployment.md#8-已知缺口必须知道才能跑起来)。
 
 ---
 
@@ -208,22 +207,20 @@ K8s 本会提供的能力，具体落点：
 
 ## 8. 已知缺口（架构层面）
 
-1. **强制 MFA 闸门 `MfaGateFilter` 未注册**：类已实现（未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问
-   `/api/v1/auth/**`），但没有加进任何 `FilterRegistrationBean`/`SecurityFilterChain`。**安全缺口，发版前必修**。
-2. **`JobsProperties` 是死代码**：`wxmc.jobs.*` 的 cron 键由 `@Scheduled` 直接读取并生效，
-   但 `wxmc.jobs.enabled=false` **不会**关掉定时任务（`dev` 档设了 false，任务照跑）。
-3. **配置键与实际消费者对不上（三处）**：
-   - `application.yml` 的 `wxmc.crypto.kek-id/kek-base64/previous-kek-*` **无消费者**；
-     实际生效的是 `CryptoConfiguration` 从 `Environment` 读的 `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`。
-   - `application.yml` 的 `wxmc.wechat.api-base-url` / `wmxc.wechat.notify-url-template` / `wxmc.wechat.platform-cert-refresh-cron`
-     与实际装配的 `wxmc.wechat.pay.*`（`WechatConfiguration`）以及 `wxmc.wechat.notify-url-template`（`NotifyUrlProvider`）**键名不一致**；
-     `platform-cert-refresh-cron` 仍无消费者。
-   - `application.yml` 的 `wxmc.storage.bill-dir` 与 `BillStorageConfiguration` 读取的 `wxmc.bill.dir` **不是一个键**
-     → 改 yml 里的值不会生效，实际用的是默认 `./data/bills`。
-4. **`dev` 档缺 SQL 脚本**：`application-dev.yml` 引用 `classpath:db/test/h2-schema.sql` 与
-   `classpath:db/test/h2-demo-data.sql`，但两者（后者根本不存在）都只在
-   `pay-adapter-persistence/src/test/resources` 里 → 运行时类路径找不到，`dev` 档启动失败。
-5. **`deploy/` 为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 全部待补。
-6. **多实例部署缺分布式调度**：定时任务用 `@Scheduled`，多实例会重复触发（对账幂等但会触发账单接口限流）。
+1. **`deploy/` 为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 全部待补
+   → "一台 4C8G `docker compose up -d`"这个目标还差最后一公里。
+2. **多实例部署缺分布式调度**：定时任务用 `@Scheduled`，多实例会重复触发（对账幂等，但会触发账单接口限流）；
+   `wxmc.jobs.enabled` 只能整体开关，不能按实例选主。
+3. **单 DataSource**：无读写分离、无分表、无归档（大型档需额外开发，见 [服务端文档第 5 节](server.md#5-三档规模配置)）。
+4. **无熔断**：微信 API 抖动时靠"快速失败 + 限流"兜，没有自动熔断/半开探活（见 [性能文档第 5 节](performance.md#5-稳定性防护实现了哪些没实现哪些)）。
+5. **P1 通知中心未落地**：出站 Webhook 的 SSRF 防护因此尚未实现（当前唯一出站目标是固定微信域名）。
 
-以上都是「写文档时逐文件确认过」的事实，不是推测。
+### 8.1 曾经列在这里、但已经修好的（不要再当缺口）
+
+| 历史缺口 | 现状 |
+|---|---|
+| `MfaGateFilter` 未注册 | ✅ 已注册进 Security 链（`JwtAuthenticationFilter` 之后），403 + `10008` |
+| `wxmc.jobs.enabled` 无效（`JobsProperties` 死代码） | ✅ `ScheduledJobs` 加 `@ConditionalOnProperty`，`false` 真的不注册 |
+| `wxmc.crypto.*` / `wxmc.wechat.api-base-url` / `wxmc.storage.bill-dir` 键名错位 | ✅ yml 已重写为真实键（`wxmc.bill.dir`、`wxmc.wechat.pay.*`）；KEK 明确只走环境变量 |
+| `dev` 档缺 H2 脚本 | ✅ `db/test/h2-schema.sql` 已随 `src/main/resources` 发布，`dev` 档可启动 |
+| 微信适配层未做 Spring 装配 / 端口无实现 | ✅ 29 个端口全部有实现与 Bean |

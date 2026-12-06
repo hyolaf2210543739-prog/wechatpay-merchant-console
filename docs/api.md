@@ -94,7 +94,9 @@ sequenceDiagram
 | POST | `/auth/mfa/bind/confirm` | 需登录 | 用动态码确认绑定 |
 
 > ⚠️ 已知缺口：`MfaGateFilter`（未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问 `/api/v1/auth/**`）
-> 已实现但**未注册到过滤器链**，当前强制 MFA 仅靠"登录时如果用户已绑 MFA 则必须过 MFA"这一层。
+> **已生效**：`MfaGateFilter` 注册在 `JwtAuthenticationFilter` 之后。未绑定 MFA 的 `SUPER_ADMIN`/`FINANCE`
+> 只能访问 `/api/v1/auth/**`（用于完成绑定），访问其它业务接口返回 **403 + `10008`**。
+> 冒烟测试 `ApplicationSmokeTest.adminWithoutMfaIsGated` 守护这条语义。
 
 ---
 

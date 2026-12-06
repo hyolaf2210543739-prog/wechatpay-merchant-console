@@ -29,11 +29,14 @@ public class ScheduledJobs {
 
     private final MaintenanceApplicationService maintenance;
     private final io.github.wxmc.application.port.ChannelRegistry channelRegistry;
+    private final io.github.wxmc.bootstrap.config.AuditChainHealth auditChainHealth;
 
     public ScheduledJobs(MaintenanceApplicationService maintenance,
-                         io.github.wxmc.application.port.ChannelRegistry channelRegistry) {
+                         io.github.wxmc.application.port.ChannelRegistry channelRegistry,
+                         io.github.wxmc.bootstrap.config.AuditChainHealth auditChainHealth) {
         this.maintenance = maintenance;
         this.channelRegistry = channelRegistry;
+        this.auditChainHealth = auditChainHealth;
     }
 
     /** 回调队列消费：1 秒一次，积压时靠扩容消费者而非拉长间隔。 */
@@ -129,6 +132,7 @@ public class ScheduledJobs {
         guard("verifyAuditChain", () -> {
             LocalDate yesterday = LocalDate.now(BUSINESS_ZONE).minusDays(1);
             AuditHasher.ChainVerification verification = maintenance.verifyAuditChain(yesterday);
+            auditChainHealth.record(verification);
             if (!verification.valid()) {
                 LOG.error("【P0】审计链校验失败 date={} reason={}", yesterday, verification.reason());
             } else {

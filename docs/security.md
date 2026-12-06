@@ -364,9 +364,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 ## 14. 上线前安全自查（最少要过这些）
 
 - [ ] `WXMC_JWT_SECRET`、`WXMC_KEK_BASE64`、`WXMC_ADMIN_INITIAL_PASSWORD` 均为随机生成且只存在环境变量里
-- [ ] 管理员已绑定 MFA，且 `MfaGateFilter` 已注册生效（见 13.2）
-- [ ] 刷新令牌已迁移到 HttpOnly Cookie（或明确接受 XSS 风险）
-- [ ] Nginx 覆盖 `X-Forwarded-For`，并启用 TLS 1.2+、HSTS、安全响应头
+- [ ] 管理员与财务已绑定 MFA（闸门已生效：未绑定时业务接口返回 403 + `10008`，属预期）
+- [ ] 刷新令牌已迁移到 HttpOnly Cookie（**或**明确接受 XSS 风险，并保持"访问令牌只在内存"不变）
+- [ ] 代理侧 `X-Forwarded-For` 用 `$remote_addr` **覆盖**，并把 `WXMC_TRUST_FORWARDED_HEADERS=true` 摆在正确的位置
+      （没有代理就保持 `false`）；TLS 1.2+、HSTS、安全响应头由 Nginx 落实
 - [ ] 数据库账号权限：业务账号无 `DROP`；审计表账号仅 `INSERT`/`SELECT`
 - [ ] 回调域名独立、可封禁，且证书链完整（安卓真机验证）
 - [ ] `git log` 与 `git ls-files` 中无任何密钥/证书文件（CI 已扫，再人工扫一遍历史）

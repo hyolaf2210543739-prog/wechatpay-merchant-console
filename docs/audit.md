@@ -11,17 +11,16 @@
 
 | 层 | 时机 | 手段 | 解决的问题 | 代码落点 | 状态 |
 |---|---|---|---|---|---|
-| 实时核对 | 秒级 | 主动查单：`PAYING` 超 **60 秒**未终态即查 | 回调丢失、网络抖动 | `MaintenanceApplicationService.queryStuckOrders`（`STUCK_THRESHOLD = 60s`，每 60 秒一轮，单次 100 笔） | ✅ |
+| 实时核对 | 秒级～分钟级 | 主动查单 + **指数退避**（60s→3m→7m→15m→30m，之后 30 分钟网格，±10s 容差） | 回调丢失、网络抖动 | `MaintenanceApplicationService.queryStuckOrders` + `CompensationBackoff` | ✅ |
 | 准实时核对 | 分钟级 | 回调结果与查单结果比对 | 状态不一致 | `NotifyProcessingService` 与 `applyQueryResult` **共用同一状态机**，靠 `PaymentOrder.markPaid` 的幂等（重复事件返回 `Optional.empty()`）收敛 | ⚠️ **共用状态机 = 收敛**，但没有"独立的双向比对任务" |
-| 日终核对 | T+1 | 三类账单全量三方比对 | 全部历史差异、资损 | `ReconcileApplicationService` + `ReconcileEngine` | ✅（资金账单只做完整性校验，见第 4 节） |
+| 日终核对 | T+1 | 三类账单全量三方比对 + 汇总层校验 | 全部历史差异、资损 | `ReconcileApplicationService` + `ReconcileEngine` + `compareFundFees` | ✅ |
 
 **任一层发现不一致 → 自动生成差异工单，不允许"静默修正"。**
 代码纪律：`ReconcileEngine` 只产出差异、**绝不改单**；修正动作由应用层按差异码白名单执行并逐条留痕。
 
-> **与企划书的差异（需 lead 决策）**：企划书 13.1 写的是"`PAYING` 超 60s 查一次，**指数退避至 10min**"，
-> 而代码是**固定 60 秒扫描 + 单次 100 笔上限**（没有按订单维度退避）。
-> 后果：长期悬挂的订单会被反复查（每 60s 一次），微信查单接口压力偏大。
-> 建议补：按 `payment_order.version` 或新增 `query_attempts` 字段实现退避。
+> **退避已按企划书实现**：`CompensationBackoff.due(elapsed)` 决定「这一轮该不该查这一单」，
+> 时间表 60s / 3m / 7m / 15m / 30m，之后 30 分钟一次，1 小时后由超时关单兜底。
+> 调度器仍是 60 秒一轮（单次最多 100 笔），退避在**订单维度**生效，避免每分钟重复查同一批悬挂单。
 
 ---
 
@@ -33,7 +32,7 @@
 | 2 | **完整性校验**：文件末尾汇总行 ↔ 解析结果 | `ReconcileEngine.verifyBillCompleteness` | 不一致 → 批次 `FAILED` + 抛 `50003 BILL_SUMMARY_MISMATCH`，**不生成差异工单** |
 | 3 | **原文件留存** + SHA256 | `reconcile_batch.file_hash`、`reconcile_bill_file`（`sha256`/`storage_path`/`size_bytes`）、`LocalFileBillStorage` | ✅ 落在 `wxmc.bill.dir`（默认 `./data/bills`），**目录必须挂持久卷** |
 | 4 | **解析入 staging 表**，不做业务判断 | `reconcile_staging`（`line_no`/`out_trade_no`/`amount`/`refund_amount`/`trade_state`…） | 原文件行号保留，便于事后定位 |
-| 5 | **三方比对** | `ReconcileEngine.comparePayments` / `compareRefunds` | 渠道账单 ↔ 本地单，按 `out_trade_no` / `out_refund_no` **升序流式归并** |
+| 5 | **三方比对 + 汇总层校验** | `ReconcileEngine.comparePayments` / `compareRefunds`、`compareFundFees`、`verifyAggregateTotals` | 逐笔按单号流式归并；资金账单比「当日手续费合计」（D06）；再比「本地当日合计 ↔ 账单汇总合计」 |
 | 6 | **差异分类写入 `reconcile_detail`** | `ReconcileApplicationService.compare`（每 1000 条批量写，`DIFF_BATCH_SIZE = 1000`） | 差异码 D01~D07，`asset_loss_risk` 标记 |
 | 7 | **生成对账报告** | `GET /api/v1/reconcile/batches/{id}/report`（CSV，含 BOM + 公式注入防护） | 批次汇总行 + 差异明细两部分；PDF/Excel 未实现（仅 CSV） |
 | 8 | **人工处理 + 留痕** | `POST /api/v1/reconcile/batches/{batchId}/diffs/{diffId}/handle` → `handleDiff` | 写 `handling_action`/`handled_by`/`handled_note`/`handled_at` + 审计 `RECONCILE_HANDLE` |
@@ -60,11 +59,11 @@
 | 差异码 | 类型 | 含义 | `assetLossRisk` | `autoFixable` | **允许动作（代码白名单）** | 动作效果 |
 |---|---|---|---|---|---|---|
 | **D01** | 长款 | 渠道有、本地无 | `false` | `true` | `REBUILD_ORDER` / `FREEZE` / `IGNORE` | `REBUILD_ORDER` 按渠道金额补录订单：`status=PAID`、`paidAmount=channelAmount`、`feeRateBp=0`、来源 `RECONCILE`，并写 `order_state_log`（`CREATED→PAID`, `PAY_SUCCEEDED`）；单号已存在则 `30002 ORDER_DUPLICATED` |
-| **D02** | 短款 | 本地有、渠道无 | `true` | `false` | `FREEZE` / `IGNORE` | 仅冻结待人工核查（**代码未实现"主动查单后关单并标 PHANTOM"**） |
+| **D02** | 短款 | 本地有、渠道无 | `true` | `false` | **`CLOSE_ORDER`** / `FREEZE` / `IGNORE` | `CLOSE_ORDER`：先主动查单确认渠道未支付，再关单并标记 `PHANTOM`（`closePhantomOrder`），全程留痕 |
 | **D03** | 金额不符 | 两边金额不一致 | `true` | `false` | `FREEZE` / `IGNORE` | **禁止自动修正**（金额不符也可能是账单汇总行与解析结果不一致，此时批次直接 `FAILED`） |
 | **D04** | 状态不符 | 本地状态与渠道不一致 | `false` | `true` | `SYNC_STATUS` / `IGNORE` | 以渠道为准 `markPaid(channelAmount, channelTxnId, RECONCILE)`；本地已是"已付类"状态则直接返回 |
-| **D05** | 退款差异 | 本地退款单在渠道账单中不存在（或反向） | `true` | `false` | `FREEZE` / `IGNORE` | 仅冻结（**代码未实现"主动查退款单，必要时重发"**） |
-| **D06** | 手续费不符 | 手续费与费率表不一致 | `true` | `false` | `FREEZE` / `IGNORE` | ⚠️ **当前没有任何代码产出 D06**：资金账单分支直接返回空结果（见第 4 节） |
+| **D05** | 退款差异 | 本地退款单在渠道账单中不存在（或反向） | `true` | `false` | **`RESEND_REFUND`** / `FREEZE` / `IGNORE` | `RESEND_REFUND`：用**同一 `out_refund_no`** 重发（渠道侧天然幂等，不会重复退钱） |
+| **D06** | 手续费不符 | 当日手续费合计与费率表不一致 | `true` | `false` | `FREEZE` / `IGNORE` | 由 `compareFundFees` 产出（总额口径）；**禁止自动改费率**——先人工核对费率配置，再决定是否追溯历史 |
 | **D07** | 重复记录 | 同一单号多条 | `false` | `true` | `MARK_DUPLICATE` / `IGNORE` | 标记重复（保留最早） |
 
 **两条铁律**：
@@ -74,33 +73,31 @@
 2. `IGNORE`（结案）**必须填理由**，否则 `10001` 参数不合法。
 3. 已处理（非 `OPEN`）的差异不能重复处理 → `50006 RECONCILE_ALREADY_CLOSED`。
 
-> **与企划书的差异（需 lead 决策）**：
-> ① 企划书 D02 要求"主动查单确认；确无则关单并标 `PHANTOM`"，代码只给 `FREEZE`/`IGNORE`；
-> ② 企划书 D05 要求"主动查退款单，必要时重发"，代码只给 `FREEZE`/`IGNORE`；
-> ③ `DiffCode.autoFixable` 对 D01/D04/D07 为 `true`，但**没有任何自动处置任务**在跑（`autoFixable` 目前只是展示字段）。
-> 这些是"安全侧保守"的取舍（不自动动钱），但会让财务的手工工作量比企划书预期高。
+> **动作白名单与实际代码一一对应**（`ReconcileApplicationService.allowedActions`）：
+> `D01 → REBUILD_ORDER|FREEZE|IGNORE`、`D02 → CLOSE_ORDER|FREEZE|IGNORE`、`D03 → FREEZE|IGNORE`、
+> `D04 → SYNC_STATUS|IGNORE`、`D05 → RESEND_REFUND|FREEZE|IGNORE`、`D06 → FREEZE|IGNORE`、`D07 → MARK_DUPLICATE|IGNORE`。
+>
+> **仍然刻意的保守**：`DiffCode.autoFixable` 只是**展示字段**，没有「定时任务自动处置」——
+> 所有修正都必须由人点一次并留 `handled_by`/`handled_note`。动钱的系统里，「自动改账」比「手工慢一天」危险得多。
 
 ---
 
-## 4. 资金账单（FUND）的现状
+## 4. 资金账单（FUND）：已参与比对（产出 D06）
 
-`ReconcileApplicationService.compare` 里：
+`ReconcileApplicationService.compare` 按账单类型分派，三类都有实质处理：
 
-```java
-if (billType == BillType.REFUND)      → engine.compareRefunds(...)
-else if (billType == BillType.TRADE)  → engine.comparePayments(...)
-else /* FUND */                       → new CompareResult(0,0,0,0,0,0);   // 只做完整性校验与留存
-```
+| 账单类型 | 比对内容 | 差异码 | 方式 |
+|---|---|---|---|
+| `TRADE` | 逐笔支付单（金额/状态/重复） | D01/D02/D03/D04/D07 | 按 `out_trade_no` 流式归并 |
+| `REFUND` | 逐笔退款单（存在性/金额） | D05/D03 | 按 `out_refund_no` 流式归并 |
+| `FUND` | **当日手续费合计**（本地逐笔求和 vs 账单手续费合计） | **D06** | `compareFundFees`：总额口径 |
 
-**结果**：资金账单会下载、校验完整性、留存原文件、记 SHA256，但**不做逐笔手续费/结算比对**，
-因此 **D06（手续费不符）永远不会被产出**，报表里的 `fee_amount` 用的是"本地按费率逐笔计算"的值
-（`Rate.feeFor`，见第 7 节），没有与渠道实际扣费核对。
+**为什么手续费先用「总额口径」**：逐笔比对需要把账单手续费明细挂到具体订单上（账单里手续费是资金流水行，
+与交易行的对应关系需要额外规则）。当前先做「当日合计不一致」——这已经能抓住 D06 最常见、也最影响对账的成因：
+**费率配置错**（例如实际 0.38% 却配成 0.6%，一天下来合计必然差出来）。逐笔手续费归集列在后续工作项（见第 10 节）。
 
-这是 P0 范围内**已知未完成项**（企划书 22.3 要求"对账支持交易/退款/资金三类账单"——
-现状是"三类都下载并留存，两类做逐笔比对"）。补法建议：解析资金账单的手续费列到 staging，
-再与 `payment_order.fee_amount` 逐笔比对，产出 D06。
-
----
+**汇总层校验 `verifyAggregateTotals`**：在逐笔比对之外再比一次「本地当日合计 ↔ 账单汇总合计」，差额非零即产出差异。
+它的价值是兜住逐笔比对漏掉的系统性偏差（账单少了几行、本地多了几笔），也让「干净日」不再因单笔零头误报 D03。
 
 ## 5. 一致性四道闸（实现位置）
 
@@ -108,7 +105,7 @@ else /* FUND */                       → new CompareResult(0,0,0,0,0,0);   // �
 |---|---|---|---|
 | **1. 唯一索引** | 重复建单 | `payment_order.uk_out_trade_no`、`refund_order.uk_out_refund_no`、`merchant_cert.uk_cert_serial`、`platform_cert.uk_platform_cert_serial`、`reconcile_batch.uk_batch_dim`、`report_daily.uk_report_dim`、`mp_user.uk_appid_openid` | ✅ |
 | **2. 回调幂等** | 重复回调导致重复处理 | `notify_log.uk_notify_dedup`（`dedup_key = eventType:业务单号:通知id`）+ `JdbcNotifyLogRepository.insertIfAbsent` 返回空即"重复" → 直接 200；状态机侧二次幂等（`markPaid` 返回 `empty`） | ✅（Redis SETNX 双保险**未实现**，见 [安全文档](security.md#13-已知限制诚实清单)） |
-| **3. 主动查单** | 回调丢失 | `MaintenanceApplicationService.queryStuckOrders`（60s 一轮，100 笔/次）→ `OrderApplicationService.applyQueryResult`；人工入口 `POST /api/v1/orders/{outTradeNo}/query` | ✅ |
+| **3. 主动查单** | 回调丢失 | `MaintenanceApplicationService.queryStuckOrders`（60s 一轮，100 笔/次，**按单退避** `CompensationBackoff`）→ `OrderApplicationService.applyQueryResult`；人工入口 `POST /api/v1/orders/{outTradeNo}/query` | ✅ |
 | **4. 日终对账** | 以上全部漏网 | `ReconcileApplicationService.runDaily`（02:00）+ 差异工单 + `openDiffs` 监控 | ✅（资金账单比对未完成，见第 4 节） |
 
 > **缺任何一道都会出现资损。** 这四条是 MVP 硬性验收项（企划书 13.4）。
@@ -127,7 +124,7 @@ actor_id VARCHAR(64),
 action VARCHAR(64),                   -- AuditAction 枚举名（29 项）
 resource_type VARCHAR(32),
 resource_id VARCHAR(64),
-before_json JSON, after_json JSON,    -- 只存业务差异字段
+before_json LONGTEXT, after_json LONGTEXT,  -- 只存业务差异字段；V5 起为 TEXT（JSON 列会规范化文本，破坏哈希链）
 ip VARCHAR(45), user_agent VARCHAR(255),
 result VARCHAR(16),                   -- SUCCESS / FAIL / DENIED
 created_at DATETIME(3),
@@ -160,8 +157,11 @@ before_json, after_json, ip, user_agent, result, created_at
 规则：
 - 字符串按 RFC 8259 转义，控制字符一律 `\u00XX`；
 - `null` 序列化为字面量 `null`；
-- 时间统一 `Instant.toString()`（UTC）；
-- `before_json`/`after_json` 作为**字符串**嵌入，避免其内部格式影响链。
+- 时间统一 `Instant.toString()`（UTC）且**截断到毫秒**（`truncatedTo(MILLIS)`）——`created_at` 是 `DATETIME(3)`
+  只能存毫秒；不截断会出现「写入带纳秒、回读只有毫秒」，链自己验不过自己（冒烟测试抓到的真实缺陷）；
+- `before_json`/`after_json` 作为**字符串**嵌入，避免其内部格式影响链；
+- 因此这两列在 DB 里是 **`LONGTEXT`**（`V5__audit_json_to_text.sql`）：MySQL 的 `JSON` 类型会规范化文本
+  （去空白、统一转义、数值格式），回读文本与参与哈希的文本不一致，**审计链必然校验失败**。
 
 **为什么要自实现 canonical JSON**：链的可用性取决于"同样的数据永远序列化成同样的字节"。
 用 Jackson 默认序列化，字段顺序/空值/日期格式可能随版本变化，**一次依赖升级就能让历史链全部校验失败**——
@@ -220,30 +220,29 @@ SELECT last_hash FROM audit_chain_head WHERE id = 1 FOR UPDATE;   -- 串行化�
 `fee = (cents × bp + 5000) / 10000`（HALF_UP 整数运算）。
 订单落库时就写入 `fee_amount` 与 `fee_rate_bp` **快照**，事后不走"总额乘费率"重算。
 
-### 7.1 ⚠️ 口径与实现的已知偏差（需 lead 决策）
+### 7.1 口径与实现的对应关系（按 `paid_at` 取数）
 
-代码里 `ReportApplicationService.aggregateDaily` 的实际行为是：
+`ReportApplicationService.aggregateDaily` 现在的实现是：
 
 ```java
-for (row : orders.aggregateByMerchant(dayStart, dayEnd, merchantIds)) {
-    if (row.status() != OrderStatus.PAID) continue;   // ← 只统计"当日状态为 PAID"的行
-    accumulate(...);
+for (Merchant merchant : merchants.findAllActive()) {
+    for (PaymentOrder order : orders.streamPaidOrdersOfDay(merchant.id(), dayStart, dayEnd)) {  // 按 paid_at
+        accumulate(..., order.paidAmount(), order.feeAmount(), 1L);
+    }
+    for (RefundOrderRepository.RefundAggregateRow row : refunds.aggregateSuccessByMerchant(...)) {
+        accumulateRefund(..., row.amountSum(), row.refundCount());                            // 按退款成功时间
+    }
 }
 ```
 
-这与"统计周期内进入 `PAID` 的订单金额"**不完全等价**，会产生两类偏差：
+三条关键语义：
 
-1. **当日支付、当日全额退款**的订单，日终聚合时状态已是 `REFUNDED` → 不计入交易金额，但退款金额计入
-   → 该日可能出现 **退款金额 > 交易金额**（实收为负），退款率 > 100%。
-2. **当日支付、次日退款**的订单：支付日计入交易额（正确），退款日计入退款额（正确）——这一条没问题。
-3. `REFUNDING` / `PARTIAL_REFUNDED` 的订单在支付当日若已进入退款流程，同样会被过滤掉。
+1. **交易额按 `paid_at` 落在当天取数**，**不依赖订单当前状态** —— 当日支付、当日已全额退款的订单**仍计入当日交易额**，
+   退款另计入当日退款额。这消除了旧实现「退款率可能 > 100%」的口径偏差。
+2. **交易金额不扣退款**；实收 = 交易 − 退款由 `ReportMetrics.netReceivedAmount()` 派生（页面/CSV/API 同源）。
+3. **手续费逐笔求和**（订单落库时已写 `fee_amount` 快照），不是总额乘费率。
 
-**建议修法**（两种，需产品定口径）：
-- 按 `paid_at` 是否落在当天统计交易额（不依赖当前状态），退款按退款成功时间统计；
-- 或保留现口径但在报表页显式说明"交易额 = 当日终态为 PAID 的订单"，并接受退款率可能 > 100%。
-
-同理，`ReportApplicationService.dashboard` 的今日指标来自 `LiveMetricsCache`（**无实现**），
-所以页面上的"今日"数据目前是 0；历史趋势/排行来自 `report_daily`，可用。
+`dashboard` 的「今日」指标来自 `LiveMetricsCache`（Redis / 进程内双实现），历史趋势与排行来自 `report_daily`。
 
 ---
 
@@ -266,24 +265,22 @@ for (row : orders.aggregateByMerchant(dayStart, dayEnd, merchantIds)) {
 | 金额 `bigint` 存"分"，全链路无浮点 | `Money(long cents)`；DDL 全部 `BIGINT`，全库无 `DECIMAL/FLOAT/DROUBLE` | ✅ |
 | 手续费单独字段存储，不事后推算 | `payment_order.fee_amount` + `fee_rate_bp` 快照 | ✅ |
 | 每笔订单存微信 `transaction_id` | `payment_order.transaction_id`（唯一索引） | ✅ |
-| 存微信响应原始报文（密文 + 解密后） | 回调：`notify_log` 双份 ✅；**主动查单/下单的响应原文未落库** ⬜ | ⚠️ 部分 |
+| 存微信响应原始报文（密文 + 解密后） | 回调：`notify_log` 双份 ✅；**主动查单/下单的响应原文仍未落库** ⬜ | ⚠️ 部分 |
 | 对账单原文件留存 + SHA256 | `reconcile_bill_file` + `reconcile_batch.file_hash` + `LocalFileBillStorage` | ✅ |
 | 修正一律走冲正/补录，不改原记录 | `ReconcileDiffAction` 无"改金额"动作；D01 补录新单 + `order_state_log` | ✅ |
-| 报表口径唯一实现，有单元测试覆盖 | `ReportMetrics` + `ReportMetricsTest` | ✅ |
-| 每日对账差异数纳入监控大盘，非零即告警 | `openDiffs` 出现在 `/system/health` 与看板告警区；Prometheus 指标**未定义** | ⚠️ 部分 |
+| 报表口径唯一实现，有单元测试覆盖 | `ReportMetrics` + `ReportMetricsTest`；聚合按 `paid_at` 取数（`streamPaidOrdersOfDay`） | ✅ |
+| 每日对账差异数纳入监控大盘，非零即告警 | `openDiffs` 出现在 `/system/health`、看板告警区，并作为 Micrometer 业务指标暴露（`MetricsConfiguration.businessMetrics`） | ✅ |
 
 ---
 
 ## 10. 已知缺口（本文档范围内，按优先级）
 
-1. **资金账单不做逐笔比对** → D06 永远不会产出，手续费口径未与渠道核对（第 4 节）。
-2. **无"本地汇总 = 账单汇总"这一层校验**：企划书 13.2 第 5 步要求"差额 > 0.01 元即告警"，
-   代码只做"文件汇总 ↔ 解析结果"校验（防截断），没有"本地当日总交易额 ↔ 账单汇总交易额"的比对。
-3. **报表口径与聚合实现存在偏差**（第 7.1 节），可能算出退款率 > 100%。
-4. **`platform_cert` 表未被读写**：平台证书只有内存缓存，重启后需重新拉取（不影响对账正确性，但影响重启后第一波回调延迟）。
-5. **实时核对无退避**：固定 60 秒重复查同一批悬挂订单。
-6. **差异自动处置未启用**：`DiffCode.autoFixable` 只是展示字段。
-7. **批次归档 / 未处理差异次日升级告警 / 差异工单通知**未实现。
-8. **审计表 `UPDATE`/`DELETE` 权限收窄要靠 DB 初始化脚本**（`deploy/mysql-init.sql` 待补），代码侧只保证不写这类语句。
-9. **审计表按月归档到对象存储 + WORM** 未实现。
-10. 主动查单/下单的渠道响应原文未落库（溯源第 3 问只能回答回调的部分）。
+1. **资金账单只到「当日合计」粒度**：D06 用总额口径发现费率配置错，尚未把账单手续费**逐笔**归集到订单
+   （账单里手续费是资金流水行，与交易行对应关系还需一条规则）。下一步：把手续费明细挂到 `reconcile_staging` 的订单行。
+2. **主动查单 / 下单的渠道响应原文未落库**：溯源第 3 问目前只能完整回答回调的部分（`notify_log` 双份报文）。
+3. **`platform_cert` 表未被读写**：平台证书只有内存缓存；重启后第一波回调走惰性强刷（每日 03:30 有全量刷新兜底）。
+4. **差异自动处置未启用**：`DiffCode.autoFixable` 只是展示字段，所有修正都需人工点一次（刻意保守）。
+5. **批次归档 / 未处理差异次日升级告警 / 差异工单通知**未实现。
+6. **审计表 `UPDATE`/`DELETE` 权限收窄要靠 DB 初始化脚本**（`deploy/mysql-init.sql` 待补）；代码侧只保证不写这类语句。
+7. **审计表按月归档到对象存储 + WORM** 未实现。
+8. **对账 100 万行未压测**：流式归并的实现是流式的，但"内存 < 2GB、≤30min"没有实测数据（见 [性能文档](performance.md#6-已知未完成的压测诚实清单)）。

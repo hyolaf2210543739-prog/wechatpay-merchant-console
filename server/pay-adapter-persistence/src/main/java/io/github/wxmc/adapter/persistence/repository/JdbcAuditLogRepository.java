@@ -38,7 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 整条历史链会同时校验失败——那等于把审计表作废。本类只负责"取链尾、落库、推进链尾"。</p>
  *
  * <p><b>只 INSERT 不 UPDATE/DELETE</b>：{@code audit_log} 的应用账号在生产库里没有
- * UPDATE/DELETE 权限（部署脚本 {@code deploy/mysql-init.sql}），本类也不提供这两个动作。</p>
+ * UPDATE/DELETE 权限（部署脚本 {@code deploy/mysql/grants/01-app-grants.sql}），本类也不提供这两个动作。</p>
  */
 @Repository
 public class JdbcAuditLogRepository extends AbstractJdbcRepository implements AuditLogRepository {

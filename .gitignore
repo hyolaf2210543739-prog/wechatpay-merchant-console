@@ -33,7 +33,9 @@ test-results/
 .env.*
 !.env.example
 secrets/
-deploy/certs/*.pem
+backups/
+deploy/certs/
+!.gitkeep
 
 # ---- Local runtime data (bills, dumps, backups) ----
 /data/

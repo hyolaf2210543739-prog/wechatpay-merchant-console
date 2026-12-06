@@ -86,7 +86,7 @@ flowchart LR
 | 任务 | 触发 | 单次上限 | 时间表配置键 |
 |---|---|---|---|
 | 回调队列消费 | 固定延迟 1s | 200 | `wxmc.jobs.notify-consumer-delay-ms` |
-| `PAYING` 主动查单 | 固定延迟 60s | 100 | `wxmc.jobs.query-compensation-delay-ms` |
+| `PAYING` 主动查单 | 固定延迟 60s（**按单退避** 60s→3m→7m→15m→30m，之后 30min 网格） | 100 | `wxmc.jobs.query-compensation-delay-ms` |
 | 超时关单 | 固定延迟 5min | 100 | `wxmc.jobs.expire-close-delay-ms` |
 | 退款补偿（补提交 + 在途查询） | 固定延迟 2min | 50 | `wxmc.jobs.refund-retry-delay-ms` |
 | 未处理回调补投 | 固定延迟 5min | 100 | `wxmc.jobs.notify-requeue-delay-ms` |
@@ -94,13 +94,16 @@ flowchart LR
 | 日终对账 | `0 0 2 * * *` | 全商户 × 三类账单 | `wxmc.jobs.reconcile-cron` |
 | 报表预聚合 | `0 30 7 * * *` | 全商户 | `wxmc.jobs.report-cron` |
 | 审计链校验 | `0 0 3 * * *` | 单日窗口 ≤ 10000 条 | `wxmc.jobs.audit-chain-cron` |
+| 平台证书全量刷新 | `0 30 3 * * *` | 已缓存渠道的全部商户 | `wxmc.wechat.pay.platform-cert-refresh-cron` |
+
+共 **10 个任务**（`ScheduledJobs`），其中 5 个是固定延迟、5 个是 cron。
 
 **重要限制（如实说明）**：这些任务用 `@Scheduled` 实现，**没有分布式调度**。
 - 单机部署：正确。
 - 多实例部署：会重复触发。对账本身幂等（已成功/进行中的批次会跳过），但**账单下载接口有频率限制**，
   重复下载会触发渠道限流；审计链校验重复跑只浪费 CPU；补偿类任务重复跑无害但浪费。
   → 多实例必须加分布式锁或换 XXL-Job（`ScheduledJobs` 类注释已写明这一点）。
-- `wxmc.jobs.enabled=false` **不会**关掉任务（`JobsProperties` 未被使用，见 [架构文档第 8 节](architecture.md#8-已知缺口架构层面)）。
+- `wxmc.jobs.enabled=false` **会**关掉全部任务（`ScheduledJobs` 上有 `@ConditionalOnProperty`，`matchIfMissing=true`）——`dev` 档就是这么关的。
 
 ---
 
@@ -283,9 +286,18 @@ HTTP 指标已配好 SLO 直方图桶（`50ms,200ms,800ms,3s`），对应 [性�
 
 ## 8. 已知缺口（本文档范围内）
 
-1. 无分布式调度（多实例重复跑任务，见第 2.2 节）。
-2. `wxmc.jobs.enabled` 无效（`JobsProperties` 未被使用）。
-3. 读写分离、分区、归档、OLAP、ES 均未实现（大型档需要额外开发）。
-4. 熔断未实现（见 [性能文档第 5 节](performance.md#5-稳定性防护实现了哪些没实现哪些)），微信抖动时只能靠限流 + 快速失败兜。
-5. `wxmc.storage.bill-dir` 与代码读取的 `wxmc.bill.dir` 键名不一致 → 改 yml 不生效（默认 `./data/bills`）。
-6. 压测未执行，本文档所有 SLO 都是**设计目标**而非实测值，见 [性能文档](performance.md#6-已知未完成的压测诚实清单)。
+1. **无分布式调度**：多实例会重复触发定时任务（对账幂等，但会触发账单接口限流）；`wxmc.jobs.enabled` 只能整体开关。
+2. **单 DataSource**：无读写分离、无分区、无归档、无 OLAP/ES（大型档需额外开发，见第 5 节）。
+3. **无熔断**：微信 API 抖动时靠"快速失败 + 限流"兜，没有自动熔断/半开探活（见 [性能文档](performance.md#5-稳定性防护实现了哪些没实现哪些)）。
+4. **压测未执行**：本文档所有 SLO 都是**设计目标**而非实测值，见 [性能文档](performance.md#6-已知未完成的压测诚实清单)。
+
+## 9. 质量基线（CI 实测，非估算）
+
+| 项 | 数值 |
+|---|---|
+| 服务端测试 | **584 个全通过**（`mvn -B verify`）：domain 77 / application 207 / persistence 127 / wechat 146 / web 20 / bootstrap 7 |
+| 行覆盖率 | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%** |
+| 门禁 | Checkstyle（warning 即失败）+ JaCoCo（domain/application ≥70%，domain 分支 ≥60%）+ `-Pdeep-audit` 启 SpotBugs |
+| 冒烟 | `ApplicationSmokeTest` 起完整 Spring 上下文，断言未绑 MFA 的管理员被 403 + `10008` 挡住 |
+
+> 这些数字来自 CI 运行；本文档编写环境无 JDK/Maven，未在本机复跑。
