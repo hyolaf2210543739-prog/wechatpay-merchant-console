@@ -279,6 +279,24 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 
 ---
 
+## 11.5 依赖安全现状（2026-12-06 扫描）
+
+`scripts/osv-scan.py`（OSV.dev 批量查询）对运行时依赖扫描结果：
+
+| 状态 | 数量 | 说明 |
+|---|---|---|
+| CRITICAL/HIGH（修复前） | 19 | bcprov 1.78.1 / tomcat 10.1.55 / netty 4.1.135 / jackson 2.21.4 / spring-webmvc 6.2.19 |
+| CRITICAL/HIGH（当前） | **2** | 均为 `spring-webmvc 6.2.19` |
+| MEDIUM | 若干 | 主要为 jackson / log4j-api / okio 的低危项，随依赖升级消化 |
+
+残余 2 条的处置说明（诚实记录）：
+
+- `GHSA-j9f9-w8pj-32f8`（SSE 流在片段渲染时的数据错乱）与 `GHSA-pc63-qcmh-9cmg`（`XsltView` 路径限制缺陷）
+  **Spring Framework 6.2.x 分支没有修复版本**，修复只存在于 7.0.9+（对应 Spring Boot 4）。
+- 本项目不使用 WebFlux / SSE 片段渲染，也不配置 `XsltView`（无 XSLT 视图），两条路径均不可达；
+  因此选择留在 Spring Boot 3 线（企划书技术选型），并在此显式记录风险与复评条件。
+- 复评条件：Spring 6.2.x 发布包含该修复的补丁版本，或项目决定升级到 Boot 4/Spring 7。
+
 ## 12. 安全测试与漏洞响应 SLA
 
 | 类型 | 频次 | 工具 | 状态 |
@@ -357,7 +375,9 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 
 - **支付方式只支持 JSAPI / NATIVE**：H5、APP、付款码、分账、微信支付公钥模式均未实现
   （传 `H5`/`APP` 会得到 `UNSUPPORTED_PAY_METHOD`）。
-- **`/api/v1/public/stores` 按商户维度返回**（缺 `StoreRepository`，`storeId` 恒为 `null`）→ 门店级切换未落地。
+- ~~`/api/v1/public/stores` 按商户维度返回~~ —— 已修复（门店模块落地）。
+- **数据范围为 STORE 的账号无法调用 `/api/v1/stores?merchantId=`**（`DataScope.allowsMerchant` 在 STORE 维度下比较的是 storeIds，属 fail-closed）；
+  若产品上要支持"店长自助看本店"，需要新增"门店→商户"归属判定，当前按设计不支持。
 - **契约瑕疵**：`DailyRow.merchantId` 是 `string`（其它视图是 number）；`GET /merchants` 返回数组且 `limit ≤ 100`（无分页/总数）；
   `GET /users` 只有 `limit/offset`（无 `keyword`/`status` 过滤）；角色只能新建、**无编辑接口**。
 - **无 E2E / 真机 / 压测 / 渗透测试 / 演示环境**；README 三张图仍是占位图。

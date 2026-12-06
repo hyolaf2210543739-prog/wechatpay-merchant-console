@@ -209,6 +209,89 @@ paths:
   # ---------------------------------------------------------------------------
   # 商户与证书
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # 门店（store）：历史订单引用 store_id，因此只可停用不可删除
+  # ---------------------------------------------------------------------------
+  /stores:
+    get:
+      tags: [merchant]
+      summary: 门店列表
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: merchantId, in: query, required: true, schema: { type: integer, format: int64 } }
+        - { name: includeDisabled, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 500 } }
+      responses:
+        '200':
+          description: 门店列表（纯数组）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/StoreView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [merchant]
+      summary: 新建门店
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [merchantId, storeCode, storeName]
+              properties:
+                merchantId: { type: integer, format: int64 }
+                storeCode: { type: string, example: SH001 }
+                storeName: { type: string, example: 上海徐汇店 }
+      responses:
+        '200':
+          description: 已创建（回读后的聚合，id 非 0）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/StoreView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /stores/{id}:
+    patch:
+      tags: [merchant]
+      summary: 修改门店（改名 / 启停用）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                storeName: { type: string }
+                status: { type: string, enum: [ACTIVE, DISABLED] }
+      responses:
+        '200':
+          description: 修改结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/StoreView' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /merchants:
     get:
       tags: [merchant]
@@ -1757,6 +1840,19 @@ components:
                       type: array
                       items: { type: integer, format: int64 }
 
+    StoreView:
+      type: object
+      description: 门店（历史订单引用 store_id，因此门店只可停用不可删除）
+      required: [id, merchantId, storeCode, storeName, status, version]
+      properties:
+        id: { type: integer, format: int64 }
+        merchantId: { type: integer, format: int64 }
+        storeCode: { type: string, example: SH001 }
+        storeName: { type: string, example: 上海徐汇店 }
+        status: { type: string, enum: [ACTIVE, DISABLED] }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     MerchantView:
       type: object
       properties:

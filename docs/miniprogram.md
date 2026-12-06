@@ -221,7 +221,8 @@ CREATE TABLE mp_user (
 **能力 5 · 门店/商户列表**
 
 ⚠️ **当前实现只返回商户维度一行**（`storeId=null`）：`store` 表已建（`V1__init_schema.sql`），
-但还没有 `StoreRepository`，所以"能不能按门店切换"这件事还没落地。这是已知缺口，见第 11 节。
+门店模块已落地（`StoreRepository` + `/api/v1/stores` 管理端接口），因此"按门店切换"可用：
+商户建好门店后，本接口按门店维度返回；一家门店都没建时退回商户级一行（兼容存量小程序）。
 
 **能力 6 · 订阅消息模板**
 
@@ -344,7 +345,7 @@ sequenceDiagram
 
 ## 11. 已知缺口（小程序相关）
 
-1. **门店列表不完整**（能力 5）：`store` 表已建但没有 `StoreRepository`，接口只返回商户维度一行（`storeId=null`）。
+1. ~~门店列表不完整~~（能力 5）—— **已修复**：门店维度返回，停用门店不出现。
    多门店切换功能因此只能"按商户切"，不能"按门店切"。
 2. **`H5` / `APP` 支付方式在管理端 API 被接受、到适配层才报错**：`CreateOrderRequest.payMethod` 是 `PayMethod` 枚举，
    但 `WechatPayChannel` 对 `H5`/`APP` 抛 `UNSUPPORTED_PAY_METHOD`。建议后续在 API 层直接拒绝（400），

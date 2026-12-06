@@ -21,6 +21,37 @@
 
 ---
 
+## [Unreleased]（2026-12-06 第二轮）
+
+### Added（门店、工具链与质量门禁）
+
+- **门店（store）模块**：`Store` 聚合 / `StoreRepository` / `JdbcStoreRepository` / `StoreApplicationService` /
+  `StoreController`（`GET|POST /api/v1/stores`、`PATCH /api/v1/stores/{id}`）；
+  小程序端 `/api/v1/public/stores` 改为按门店维度返回（商户未建门店时退回商户级一行，兼容存量）。
+  `storeCode` 6~32 位、同商户内唯一；门店只可停用不可删除（历史订单引用 `store_id`）。
+- **对账引擎规模测试**：`ReconcileEngineScaleTest` 用惰性迭代器跑 100 万行流式归并，
+  实测约 0.6s，同时证明内存占用与行数无关（`docs/performance.md` 已记录）。
+- **依赖漏洞扫描**：`scripts/osv-scan.py`（OSV.dev 批量查询），CI 可在无 Docker/Trivy 环境运行。
+- **SQL 语法校验**：`scripts/validate-sql.py`（sqlglot MySQL 方言）+ CI `sql-validate` job，
+  覆盖 V1–V5 迁移与 `deploy/mysql/**` 共 8 个文件。
+- **安全测试**：安全响应头（CSP/XFO/nosniff/Referrer-Policy/HSTS 条件）、错误信封不泄露内部信息、
+  限流过滤器确定性单测（登录/普通/回调三档独立桶）。
+
+### Fixed
+
+- **依赖漏洞**：`bcprov-jdk18on` 1.78.1 → 1.87（CRITICAL/HIGH 共 4 条）、`tomcat-embed-core` 10.1.62、
+  `netty` 4.1.141、`jackson` 2.23.0；CRITICAL/HIGH 从 **19 条降到 2 条**。
+  残余 2 条均为 `spring-webmvc 6.2.19`（Spring 6.2.x 无修复版本，受影响面为 SSE 片段渲染与 XsltView，
+  本项目不引入这两条路径；升级到 Spring 7 / Boot 4 会偏离企划书技术选型，已在 `docs/security.md` 记录）。
+- **SpotBugs（`-Pdeep-audit`）全模块清零**：`ChannelBillFile`/`RawNotify` 防御性拷贝、
+  `BillSummary` 构造期校验、`TransactionTemplate` 可空返回值、`CachedBodyRequest` 内部流静态化、
+  `WechatConfiguration` 匿名类静态化、`PasswordPolicy`/`TraceIdFilter` 大小写转换 locale 无关。
+- **重复导入同一证书**：原先唯一索引异常穿透为 500/10007 → 现在提前查重返回 400/10001（明确文案）。
+- **缺必填参数 / 参数类型错误**：原先走兜底 500 → 现在统一 400/10001；
+  `DuplicateKeyException` 统一映射 409/10005（不透 SQL 与索引名）。
+- **限流阈值可配置**：新增 `wxmc.security.auth-rate-*` 与 `callback-rate-*`（默认 5/s 与 200/s），
+  避免自动化测试与压测被固定阈值误伤。
+
 ## [0.1.0] - 2026-12-06
 
 首个可评审版本。**六边形分层的服务端 + 管理端前端 + 完整文档**，四个资金一致性闸门已实现。

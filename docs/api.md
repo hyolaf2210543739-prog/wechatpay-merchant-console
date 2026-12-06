@@ -266,6 +266,21 @@ feeRateBp, feeRatePercent(如 "0.6"), contactName, disabledReason, createdAt, up
 
 **`CertView` 字段**：`id, serialNo, status(ACTIVE|ROTATING|EXPIRED|RETIRED), notBefore, notAfter, createdAt, retiredAt`
 
+### 6.1.1 门店（store）
+
+| 方法 | 路径 | 权限 | 参数 / 请求体 | 返回 |
+|---|---|---|---|---|
+| GET | `/api/v1/stores` | `merchant:read` | `merchantId`（必填）、`includeDisabled=false`、`limit=100` | `StoreView[]` |
+| POST | `/api/v1/stores` | `merchant:manage` | `{merchantId, storeCode, storeName}` | `StoreView` |
+| PATCH | `/api/v1/stores/{id}` | `merchant:manage` | `{storeName?, status?("ACTIVE"|"DISABLED")}`（至少一个） | `StoreView` |
+
+`StoreView = {id, merchantId, storeCode, storeName, status, version, createdAt, updatedAt}`
+
+- `storeCode`：6~32 位 `[A-Za-z0-9_-]`，同一商户内唯一（`uk_store_code(merchant_id, store_code)`）；
+- 错误码：缺 `merchantId` → 400/10001；编码重复 → 400/10001；商户不存在 → 404/20001；
+  门店不存在 → 404/10006；越权 → 403/70002；并发改名冲突 → 409/10005（前端提示"重试"）；
+- 门店没有"删除"操作：用停用代替。历史订单引用 `store_id`，物理删除会让报表与对账断链。
+
 ### 6.2 订单
 
 | 方法 | 路径 | 权限 | 请求 | 响应 |
@@ -412,7 +427,7 @@ refunds[RefundView]
 | POST | `/public/orders/precheck` | 不需要 | `{merchantId, storeId?, amountCents}` | `{payable, reasons[], maxAmountCents}` |
 | POST | `/public/orders` | `X-Mp-Token` | `{merchantId, storeId?, amountCents, description?, attach?}` | `{outTradeNo, payParams{timeStamp,nonceStr,package,signType,paySign}, status, expireAtEpochSecond}` |
 | GET | `/public/orders/{outTradeNo}/status` | `X-Mp-Token` | — | `{outTradeNo, status, amountCents, paidAmountCents, paidAt, terminal}` |
-| GET | `/public/stores` | 不需要 | `merchantId`（必填） | `[{merchantId, storeId, merchantName, merchantNo}]` |
+| GET | `/public/stores` | 不需要 | `merchantId`（必填） | `[{merchantId, storeId, merchantName, merchantNo, storeName, storeCode}]`（商户尚未建门店时退回商户级一行，`storeId/storeName/storeCode` 省略） |
 | GET | `/public/subscribe-templates` | 不需要 | — | `[{key, templateId, title}]` |
 
 令牌传递：`X-Mp-Token: <token>` 或 `Authorization: Bearer <token>`；失败统一 401（不区分原因）。
@@ -468,7 +483,8 @@ curl -s -X POST $BASE/refunds -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 
 1. **支付方式只支持 JSAPI / NATIVE**：`H5` / `APP` / 付款码、分账、微信支付公钥模式均未实现
    （API 层会收下 `H5`/`APP` 参数，到适配层抛 `UNSUPPORTED_PAY_METHOD`——建议后续在 API 层直接 400）。
-2. **`/api/v1/public/stores` 按商户维度返回**：缺 `StoreRepository`，`storeId` 恒为 `null`，门店级切换未落地。
+2. ~~`/api/v1/public/stores` 按商户维度返回~~ —— **已修复**：门店模块已落地（`store` 表 + `StoreRepository` + 管理端接口），
+   商户配置门店后按门店维度返回，停用门店不出现。
 3. **契约瑕疵**：`DailyRow.merchantId` 是 `string`（其它视图是 number）；
    `GET /merchants` 返回数组且无分页/总数；`GET /users` 只有 `limit/offset`（无 `keyword`/`status`）；
    角色只能 upsert、无独立编辑/删除接口。
