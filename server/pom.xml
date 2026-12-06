@@ -64,7 +64,7 @@
     <jacoco.version>0.8.12</jacoco.version>
     <spotbugs.version>4.8.6.4</spotbugs.version>
     <checkstyle-plugin.version>3.5.0</checkstyle-plugin.version>
-    <checkstyle.version>10.17.0</checkstyle.version>
+    <checkstyle.version>14.5.0</checkstyle.version>
 
     <!-- 覆盖率门禁：核心资金模块必须 ≥ 70%（NFR / 16.4） -->
     <coverage.minimum>0.70</coverage.minimum>
