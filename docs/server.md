@@ -300,8 +300,8 @@ HTTP 指标已配好 SLO 直方图桶（`50ms,200ms,800ms,3s`），对应 [性�
 
 | 项 | 数值 |
 |---|---|
-| 服务端测试 | **584 个全通过**（`mvn -B verify`）：domain 77 / application 207 / persistence 127 / wechat 146 / web 20 / bootstrap 7 |
-| 行覆盖率 | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%** |
+| 服务端测试 | **587 个全通过**（最新 CI，`mvn -B verify`）；按模块 `@Test` 标注：domain 70 / application 207 / persistence 127 / wechat 130 / web 20 / bootstrap 11（参数化展开后合计更大） |
+| 行覆盖率 | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%**（最近一次 CI 报告值） |
 | 门禁 | Checkstyle（warning 即失败）+ JaCoCo（domain/application ≥70%，domain 分支 ≥60%）+ `-Pdeep-audit` 启 SpotBugs |
 | 冒烟 | `ApplicationSmokeTest` 起完整 Spring 上下文，断言未绑 MFA 的管理员被 403 + `10008` 挡住 |
 

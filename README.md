@@ -74,7 +74,7 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 | 小程序端 | 后台为小程序提供的 6 个能力（登录、预检、统一下单、结果查询、门店列表、订阅模板） | ✅ | `MiniProgramController`（`/api/v1/public/**`，独立 2h 令牌，与管理端权限完全隔离） |
 | 密钥运维 | APIv3 密钥 / AppSecret 写入与状态查询（只写不读，审计只记 `kekId`/版本） | ✅ | `MerchantSecretApplicationService`、`V4__merchant_secrets.sql`（8 列） |
 | 部署 | 一键部署（`deploy/` 7 服务 compose + nginx + MySQL 最小权限 + 监控；`scripts/deploy.sh` 前置检查→起栈→等健康→冒烟） | ✅ | 首次部署走 `bash scripts/deploy.sh`（会生成自签证书）；**未在真实环境验证**，验证清单见 [部署手册 1.7](docs/deployment.md#17-部署验证清单当前状态待部署环境验证) |
-| 压测 | 达到 [性能与容量](docs/performance.md) 中的 SLO | ⬜ | 尚未执行，见性能文档「已知未完成」 |
+| 压测 | 达到 [性能与容量](docs/performance.md) 中的 SLO | ⬜ | 脚本已就绪（k6 四场景 + 长稳），**未在真实环境执行**；见性能文档「已知未完成」 |
 
 ### P1 · 二期（规划）
 
@@ -225,9 +225,10 @@ flowchart TD
 
 | 项 | 数值 |
 |---|---|
-| 服务端测试 | **584 个全部通过**（`mvn -B verify`）：domain 77 / application 207 / persistence 127 / wechat 146 / web 20 / bootstrap 7 |
+| 服务端测试 | **587 个全部通过**（最新 CI，`mvn -B verify`）；按模块 `@Test` 标注数：domain 70 / application 207 / persistence 127 / wechat 130 / web 20 / bootstrap 11（参数化用例会展开，故合计更大） |
 | 覆盖率（行） | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%**（门槛：domain/application ≥ 70%） |
 | 前端测试 | 10 个测试文件全绿（认证、契约 Mock、虚拟表格、金额/时间/错误码、权限指令、路由守卫等） |
+| 压测 | 脚本已就绪（`scripts/loadtest/`：k6 四场景 + 长稳）；**尚未执行**，`docs/perf/` 无实测报告 |
 | 静态检查 | Checkstyle 通过（warning 即失败）；`mvn -Pdeep-audit verify` 启 SpotBugs |
 | 冒烟 | `ApplicationSmokeTest` 起完整 Spring 上下文并断言"未绑 MFA 的管理员被拦"（`adminWithoutMfaIsGated`） |
 

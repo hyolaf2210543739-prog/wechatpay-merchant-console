@@ -7,9 +7,9 @@
 ## 0. 一句话现状
 
 **本项目的所有性能数字都是「设计目标」，不是实测值。**
-功能测试是齐的（`mvn -B verify` 584 个测试全绿、前端 10 个测试文件全绿），但**没有一条性能数据**：
-压测脚本尚未编写（`scripts/` 里目前是 6 个**运维**脚本：`deploy.sh` / `backup.sh` / `restore.sh` /
-`smoke-test.sh` / `secret-scan.sh` / `gen-keys.sh`，没有 loadtest），`docs/perf/` 目录尚未创建。
+功能测试是齐的（`mvn -B verify` **587 个测试**全绿、前端 10 个测试文件全绿），
+压测脚本也已就绪（`scripts/loadtest/`，k6 四场景 + 长稳），
+但**没有一条性能数据**：脚本**从未在具备部署环境的机器上执行过**，`docs/perf/` 只有归档规范与占位说明。
 详见第 6 节「已知未完成的压测」。
 
 ### 0.1 功能测试基线（已实测，CI）
@@ -21,7 +21,7 @@
 | `pay-adapter-persistence` | 127 | **85.6%** |
 | `pay-adapter-wechat` | 146 | **85.4%** |
 | `pay-adapter-web` / `pay-bootstrap` | 20 / 7 | — |
-| 合计 | **584** | 门禁：domain/application ≥70% |
+| 合计 | **587**（最新 CI；参数化用例会展开，故与 `@Test` 标注数不同） | 门禁：domain/application ≥70% |
 
 前端：10 个测试文件全绿（金额/时间/错误码/权限指令/HTTP 单飞刷新/路由守卫/契约 Mock/集成冒烟）。
 **功能测试的密度不代表性能**——下面 SLO 表里没有任何一项有实测数据。
@@ -116,19 +116,20 @@ QPS_{peak} = \frac{D \times k}{T_{active}} \times S
 
 ### 3.2 脚本位置（当前为空，待补）
 
-| 计划文件 | 用途 | 状态 |
+| 文件 | 用途 | 状态 |
 |---|---|---|
-| `scripts/loadtest/README.md` | 压测脚本使用说明、环境准备、指标口径 | ⬜ 待建 |
-| `scripts/loadtest/order-create.js` | k6：下单 100 QPS（Mock 渠道） | ⬜ 待建 |
-| `scripts/loadtest/order-query.js` | k6：订单查询 200 QPS | ⬜ 待建 |
-| `scripts/loadtest/callback-burst.js` | k6：回调 500 QPS × 2min（需预生成合法签名报文或直连 Mock 渠道） | ⬜ 待建 |
-| `scripts/loadtest/reconcile-1m.sh` | 造 100 万行账单 + 跑对账 + 采内存峰值 | ⬜ 待建 |
-| `scripts/loadtest/seed-data.sql` | 造数脚本（订单/退款/账单 staging） | ⬜ 待建 |
-| `docs/perf/` | 压测报告归档目录（含日期、机器规格、镜像版本） | ⬜ 待建 |
+| [`scripts/loadtest/README.md`](../scripts/loadtest/README.md) | 使用说明、前置（只读令牌/k6 安装）、指标口径 | ✅ 已就绪 |
+| `scripts/loadtest/order-query.js` | k6：订单查询 200 QPS × 10min | ✅ 已就绪，⬜ 未执行 |
+| `scripts/loadtest/order-create.js` | k6：下单 100 QPS × 10min（需真实/沙箱商户） | ✅ 已就绪，⬜ 未执行 |
+| `scripts/loadtest/callback-flood.js` | k6：回调 500 QPS × 2min | ✅ 已就绪，⬜ 未执行 |
+| `scripts/loadtest/soak.js` | k6：长稳 50 QPS × 24h | ✅ 已就绪，⬜ 未执行 |
+| `scripts/loadtest/reconcile-1m.js` | 对账 100 万行（≤30min、内存 <2GB） | ⬜ **README 提到但文件缺失**（见第 6 节） |
+| `scripts/loadtest/seed-data.sql` | 造数（订单/退款/账单 staging） | ⬜ 待建 |
+| [`docs/perf/`](perf/README.md) | 压测报告归档（`YYYY-MM-DD/` + 五份 JSON + 结论） | ✅ 目录与规范已建，⬜ 无实测报告 |
 
-> **诚实提示**：`scripts/` 里已有 6 个运维脚本（部署/备份/恢复演练/冒烟/密钥扫描/密钥生成），
-> 但**压测脚本一个都还没有**。`deploy/docker-compose.yml` 起栈后即可作为压测目标环境
-> （`--profile monitoring` 带 Prometheus，压测时盯 `http_server_requests_*` 与 `hikaricp_connections_pending`）。
+> **诚实提示**：脚本已就绪但**一次都没跑过**。`deploy/docker-compose.yml` 起栈后即可作为压测目标环境
+> （`--profile monitoring` 带 Prometheus，压测时盯 `http_server_requests_*` 与 `hikaricp_connections_pending`），
+> 结果按 `docs/perf/README.md` 的规范归档。压测**不要用超级管理员令牌**（避免审计被压测噪音淹没）。
 
 ### 3.3 压测环境要求
 
@@ -206,14 +207,14 @@ QPS_{peak} = \frac{D \times k}{T_{active}} \times S
 | 项 | 状态 | 影响 |
 |---|---|---|
 | 任何形式的压测执行 | ⬜ **未跑过** | 本文档所有 SLO 数字都未经实测，不能作为容量承诺 |
-| 压测脚本（k6/jmeter） | ⬜ 未编写（`scripts/` 为空） | 无法复现，也无法回归 |
+| 压测脚本（k6） | ✅ 已编写 4 个场景 + 长稳（`scripts/loadtest/`）；⬜ **从未执行** | 脚本可用，但没有结果；`reconcile-1m.js` 文件缺失（README 已列） |
 | 造数脚本（100 万订单/100 万行账单） | ⬜ 未编写 | 无法验证索引与流式对账 |
 | 对账 100 万行内存峰值 | ⬜ 未测 | "流式"是否真流式未经验证 |
 | 回调 500 QPS 突发 | ⬜ 未测 | 唯一键冲突率、入队失败率未知 |
 | 24h 长稳 | ⬜ 未测 | 内存泄漏、连接泄漏未验证 |
 | 前端首屏 P99（4G / 25 万行） | ⬜ 未测（有 Lighthouse 手工基线可补） | 首屏目标 ≤2s 未验证 |
 | 数据库慢查询基线 | ⬜ 未采集 | 索引是否够用未验证 |
-| 压测报告目录 `docs/perf/` | ⬜ 未创建 | 无归档 |
+| 压测报告目录 `docs/perf/` | ✅ 目录 + 归档规范 + 占位说明已建；⬜ 无任何实测报告 | 无归档数据 |
 
 **为什么必须补**：企划书 22.3 把"压测达到 NFR 指标"列为 MVP 发版硬门槛之一。
 现在的状态是「设计合理、代码就位、未经验证」——请不要把本页的 SLO 表当成承诺向外发布。

@@ -104,7 +104,7 @@ Redis 版内部持有进程内兜底实例，Redis 不可用时**自动退化**�
 | `PasswordHasher` / `TotpVerifier` | 口令哈希 / TOTP | `PasswordHashers`（Argon2id）/ `Rfc6238TotpVerifier` | ✅ |
 | `CursorPage` | 游标分页值对象 | 应用层记录类型 | ✅ |
 
-> 端口层已全部有实现，且 `mvn -B verify` 全绿（584 个测试）。当前真正的缺口在**交付形态**：
+> 端口层已全部有实现，且 `mvn -B verify` 全绿（587 个测试）。当前真正的缺口在**验证与材料**：
 > `deploy/` 与 `scripts/` 已交付但**未经真机验证**，且无压测/真机/演练 —— 见第 8 节与 [部署手册](deployment.md#8-已知缺口必须知道才能跑起来)。
 
 ---

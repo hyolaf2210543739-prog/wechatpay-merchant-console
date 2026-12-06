@@ -14,7 +14,7 @@
 | 镜像构建（`server/Dockerfile`、`web/Dockerfile`） | ✅ 已交付（多阶段、非 root、只读根）；⚠️ 未实测 |
 | 服务端以 MySQL 启动 | ✅ 可用（需 JDK 17 + Maven，或自行构建镜像） |
 | `dev` 档（H2 内存库，无需 MySQL/Redis） | ✅ **可跑**：`db/test/h2-schema.sql` 已随 `pay-adapter-persistence` 的 `src/main/resources` 发布；`dev` 档关掉 Redis 与定时任务，并显式 `management.health.redis.enabled=false`（否则健康检查会因 Redis 不可达整体 503） |
-| 服务端测试 | ✅ `mvn -B verify` 全绿（584 个测试） |
+| 服务端测试 | ✅ `mvn -B verify` 全绿（**587** 个测试，最新 CI） |
 | `docker compose up -d` 一键起全栈 | ✅ 已具备（7 服务 + 监控 profile），但**首次部署必须走 `bash scripts/deploy.sh`**（见第 1 节） |
 | 国内网络下的镜像拉取 | ⚠️ 未验证：`mysql:8.4.3` / `redis:7.4.1-alpine` / `prom/prometheus:v2.55.1` / `grafana/grafana:11.3.0` 需能拉到（或自行镜像到私有仓库） |
 | 新机器 30 分钟完成首笔测试支付 | ⬜ 未验证（需要真实商户号 + 已备案回调域名） |

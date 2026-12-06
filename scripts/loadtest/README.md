@@ -10,7 +10,7 @@
 | `order-query.js` | 订单查询（最高频读） | 200 QPS × 10min | P99 ≤ 200ms，错误率 < 0.1% |
 | `order-create.js` | 下单（含渠道往返，需真实/沙箱商户） | 100 QPS × 10min | P99 ≤ 800ms |
 | `callback-flood.js` | 回调突发 | 500 QPS × 2min | 零丢失，落库 P99 ≤ 50ms |
-| `reconcile-1m.js` | 对账 100 万行 | 单批 | ≤ 30min，内存 < 2GB |
+| （手工流程） | 对账 100 万行 | 单批 | ≤ 30min，内存 < 2GB |
 | `soak.js` | 长稳 | 50 QPS × 24h | 无内存泄漏，GC 正常 |
 
 ## 运行前置
@@ -36,6 +36,18 @@ mkdir -p docs/perf/$(date +%F)
 k6 run --summary-export=docs/perf/$(date +%F)/order-query.json \
   -e BASE_URL=$WXMC_BASE_URL -e TOKEN=$WXMC_TOKEN scripts/loadtest/order-query.js
 ```
+
+## 对账 100 万行为什么没有脚本
+
+对账的输入是**渠道账单文件**，压测需要构造 100 万行合法账单（含汇总行、编码、反引号等格式细节）
+并让它从"渠道下载"进入系统。可选做法有两种，都还没做，因此这里只给流程不写假脚本：
+
+1. **Fixture 通道**（推荐）：实现一个 `PayChannel` 测试实现，`downloadBill` 读本地 100 万行 fixture → 注册进
+   `ChannelRegistry`；然后用 `POST /api/v1/reconcile/run` 触发，测端到端耗时与堆占用。
+2. **直灌 staging**：`LOAD DATA INFILE` 把 100 万行灌进 `reconcile_staging`，再单独计时
+   归并比对部分（`ReconcileEngine` 的流式归并）。这只能测比对，测不出下载与解析。
+
+在没有这套 fixture 之前，`docs/performance.md` 的"对账 100 万行 ≤ 30min"只能算设计目标。
 
 ## 注意事项（踩过的坑）
 

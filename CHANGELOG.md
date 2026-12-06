@@ -12,7 +12,7 @@
 ### 计划中
 
 - **在真实机器上跑完 [13 项部署验证](docs/deployment.md#17-部署验证清单当前状态待部署环境验证)**（开发机无 Docker，`deploy/` 与 `scripts/` 均未实测）
-- 压测脚本（k6）与压测报告归档 `docs/perf/`（脚本目录里目前只有运维脚本）
+- 在真实环境执行压测并归档到 `docs/perf/`（脚本已就绪；`scripts/loadtest/reconcile-1m.js` 尚缺）
 - 刷新令牌改由 HttpOnly + Secure + SameSite Cookie 承载（含 CSRF 双校验）
 - 资金账单手续费**逐笔**归集（当前是「当日合计」口径的 D06）
 - 小程序门店粒度列表（补 `StoreRepository`）
@@ -98,6 +98,8 @@
   `restore.sh`（**默认演练模式**：临时库 + 行数/金额/审计链头核对）、`smoke-test.sh`、`secret-scan.sh`、`gen-keys.sh`
 - 镜像：`server/Dockerfile`（多阶段 → JRE17-alpine、UID 10001、只读根、`cap_drop: ALL`、
   `ExitOnOutOfMemoryError`、`exec java` 保证优雅停机）、`web/Dockerfile`（node+pnpm → nginx，构建期 gzip 预压缩）
+- 压测脚本 `scripts/loadtest/`（k6：订单查询 200 QPS / 下单 100 QPS / 回调突发 500 QPS / 长稳 50 QPS×24h）
+  + `docs/perf/README.md`（归档规范，含「为什么现在还是空的」）——**脚本未执行**
 - 指标契约：`wxmc_pay_success_rate`、`wxmc_callback_fail_rate`、`wxmc_callback_pending_count`、
   `wxmc_reconcile_diff_count`、`wxmc_order_stuck_count`、`wxmc_cert_expiring_count`、
   `wxmc_audit_chain_broken`、`wxmc_refund_pending_submit`；新增 `AuditChainHealth` 快照持有者
@@ -141,7 +143,8 @@
 - **刷新令牌在响应体**（非 HttpOnly Cookie）；前端已把访问令牌限制在内存、刷新令牌限制在 `sessionStorage`，
   CSP 由后端与构建期双注入，但 XSS 仍可读到刷新令牌
 - **平台证书仅进程内缓存**（`platform_cert` 表未使用），重启后首次验签走惰性强刷慢路径
-- **无压测 / 无真机支付联调 / 无渗透测试 / 无 E2E / 无演示环境 / 真实截图未补**
+- **压测脚本已就绪但从未执行**（`docs/perf/` 只有规范与占位说明）；`scripts/loadtest/reconcile-1m.js` 文件缺失
+- **无真机支付联调 / 无渗透测试 / 无 E2E / 无演示环境 / 真实截图未补**
 - **备份异地复制需手工**（脚本刻意不把云凭据写进 `.env`）；`binlog` 未默认开启；`docs/dr-drill.md` 待建、未演练
 - **多实例部署**：容器名固定（`wxmc-mysql`/`wxmc-server`/`wxmc-web`/`wxmc-db-grants`），不能用 `--scale`；
   定时任务无分布式调度；单机 4C8G 档够用

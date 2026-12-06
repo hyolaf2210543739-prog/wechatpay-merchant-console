@@ -476,4 +476,5 @@ curl -s -X POST $BASE/refunds -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 5. **无 `/api/v1/docs`**：未集成 Swagger UI，请导入 [`openapi.yaml`](openapi.yaml) 到自己的工具。
 6. **限流只有 IP 级三层桶**：企划书 11.7 的"App 级 + 接口级（下单 20/s、查询 50/s）"未实现。
 7. **成功码是字符串 `"0"`**：第三方集成方请按字符串处理（前端 `web/src/api/http.ts` 已按字符串兼容）。
-8. **无 E2E / 真机 / 压测 / 渗透测试**：接口行为有 584 个服务端测试覆盖，但没有端到端与真实渠道验证。
+8. **无 E2E / 真机 / 渗透测试**：接口行为有 587 个服务端测试覆盖（含越权矩阵端到端用例）；
+   压测脚本已就绪但未执行，真实渠道验证也没有。

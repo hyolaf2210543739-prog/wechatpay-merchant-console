@@ -16,7 +16,7 @@
 | Node.js | **≥ 20.19** | `web/package.json` 的 `engines` 要求 |
 | pnpm | 10 | 前端包管理器（仓库用 `pnpm-lock.yaml`，**不要用 npm/yarn 生成新的锁文件**） |
 | MySQL | 8.0 | 本地起服务需要（H2 `dev` 档当前有缺口，见 [部署手册](docs/deployment.md#8-已知缺口必须知道才能跑起来)） |
-| Docker（可选） | 最新 | `deploy/` 目录尚未提交 compose 文件 |
+| Docker（可选） | 最新 | 生产/联调用 `deploy/`（7 服务 compose）与 `scripts/deploy.sh`；**注意开发机若无 Docker，走 `dev` 档或手工 MySQL** |
 
 ### 1.1 最小可跑路径（推荐新人先走这条）
 
@@ -44,7 +44,8 @@ mvn -pl pay-bootstrap spring-boot:run     # 表结构由 Flyway 自动创建
 ```
 
 > 环境变量逐项说明见 [部署手册 · 环境变量全表](docs/deployment.md#3-环境变量全表)。
-> 注意：`dev` 档（H2 内存库）目前跑不起来（缺 SQL 脚本，属已知缺口），请用 MySQL。
+> `dev` 档（H2 内存库，无需 MySQL/Redis）现在**可以跑**：`mvn -pl pay-bootstrap spring-boot:run -Dspring-boot.run.profiles=dev`。
+> 生产/联调环境请用 `bash scripts/deploy.sh`（首次部署必须用它，见 [部署手册](docs/deployment.md#1-一键部署推荐scriptsdeploysh)）。
 
 ---
 
@@ -233,7 +234,7 @@ fix(application): 可退余额扣除在途退款
 **审计**
 
 - [ ] 关键操作 100% 留痕
-- [ ] 审计表应用账号无 `UPDATE`/`DELETE` 权限（部署侧，见 `deploy/mysql-init.sql`，待补）
+- [ ] 审计表应用账号无 `UPDATE`/`DELETE` 权限（部署侧：`deploy/mysql/grants/01-app-grants.sql` 已实现并在 `db-grants` 阶段硬校验）
 - [ ] 哈希链校验任务运行正常
 
 ---
