@@ -176,7 +176,7 @@ QPS_{callback} \approx \frac{D \times k}{T_{active}} \times 3
 - 历史（T-1 及更早）：查预聚合表 `report_daily`（`ReportApplicationService.dailyRange`）。
 - 今天：`LiveMetricsCache` 累加器（`snapshot(merchantKey, storeId, today)`）——**该端口当前无实现**，
   因此今日指标目前是 0，页面仍可打开。
-- 口径唯一实现：`ReportMetrics`，页面/导出/API 都从它取数（见 [对账与审计设计](audit.md#61-报表口径定义)）。
+- 口径唯一实现：`ReportMetrics`，页面/导出/API 都从它取数（见 [对账与审计设计](audit.md#7-报表口径定义唯一实现-reportmetrics)）。
 
 ### 4.4 对账（100 万行 ≤ 30min，内存 < 2GB）
 
@@ -207,7 +207,7 @@ QPS_{callback} \approx \frac{D \times k}{T_{active}} \times 3
 | 能力 | 小型 | 中型 | 大型 |
 |---|---|---|---|
 | 单机部署 | 代码支持（`docker-compose` 待补） | 代码支持（多实例 + Nginx） | 代码支持 |
-| 关闭 Redis 降级 | ✅ `wxmc.redis.enabled`（**该键当前无消费者**，见架构文档缺口 6） | — | — |
+| 关闭 Redis 降级 | ✅ `wxmc.redis.enabled=false` → `InMemoryInfraConfiguration`（单实例语义） | 可只用于幂等/锁 | 同左 |
 | 读写分离 | 不需要 | 可选 | 需要：**未实现**（单一 `DataSource`，无 `AbstractRoutingDataSource`） |
 | 分库分表 | — | 不需要 | 未实现（单表 > 5000 万行或 200GB 才需触发） |
 | 归档到 `payment_order_history` | — | 可选 | **未实现**（无归档任务、无历史表） |
@@ -227,9 +227,9 @@ QPS_{callback} \approx \frac{D \times k}{T_{active}} \times 3
 | Nginx / 负载均衡 | 全站不可用 | 单实例（部署脚本待补） | 双实例 + 云 LB / Keepalived VIP |
 | 应用实例 | 部分请求失败 | 可水平扩容（无状态） | ≥ 2 实例 + `/actuator/health/readiness` |
 | MySQL 主库 | 全部写失败 | 单实例（默认） | 主从 + 半同步，或 MGR 自动选主；RPO ≤ 5min 靠 binlog |
-| Redis | 缓存/锁/幂等失效 | **可选**（`wxmc.redis.enabled`，当前无消费者） | Cluster 或哨兵 + 多副本；不可用时降级直查 DB |
-| 回调异步队列（`EventQueue`） | 回调「已落库但没处理」 | **端口无实现** | Redis Stream / RabbitMQ 实现 + 三副本；兜底靠 `notify_log` pending 扫描补投 |
-| 账单文件存储（`BillStorage`） | 对账无法留存/复核 | **端口无实现**（当前按 `wxmc.storage.bill-dir` 设计为本地目录） | 对象存储 + 跨区复制 |
+| Redis | 缓存/锁/幂等失效 | **可选且已降级**：`wxmc.redis.enabled` 生效；Redis 挂掉自动退化到进程内实现（`RedisInfraConfiguration` 内部持有兜底实例） | Cluster 或哨兵 + 多副本；不可用时不丢功能，但**多实例的幂等/锁会退化为单实例语义** |
+| 回调异步队列（`EventQueue`） | 回调「已落库但没处理」 | `RedisEventQueue` / `InMemoryEventQueue`（后者仅单实例） | Redis 三副本；兜底靠 `notify_log` pending 扫描补投 |
+| 账单文件存储（`BillStorage`） | 对账无法留存/复核 | `LocalFileBillStorage`，默认 `./data/bills`（**必须挂持久卷**） | 换对象存储实现即可（端口隔离），并对目录做跨区备份 |
 | 定时任务调度 | 对账/补偿不跑 | 单实例 `@Scheduled` | 多实例需分布式调度（XXL-Job）或分布式锁 |
 | DNS | 全站不可达 | 由使用方负责 | 多线路解析 + TTL 合理 |
 | TLS 证书 | 全站握手失败 | 由使用方负责 | 自动续期 + 30/7/1 天到期告警（`CertAlert.expiryAlertLevel`） |
@@ -254,9 +254,9 @@ QPS_{callback} \approx \frac{D \times k}{T_{active}} \times 3
 |---|---|---|---|
 | 微信支付不可用 | 下单快速失败并提示「支付暂不可用」；只读功能（查单/列表/对账/报表）保持 | 无法支付，可查单 | ✅ `PrepayView.status=CREATED` + `30006` |
 | 对账服务异常 | 停止对账，保留原文件；次日补跑（`runOne` 只跳过 SUCCESS/RUNNING 的批次，FAILED 会重跑） | 无感知 | ✅ |
-| 队列积压 | 扩容消费者；必要时丢弃通知类消息 | 通知延迟 | ⚠️ 需队列实现（`EventQueue`） |
+| 队列积压 | 扩容消费者；必要时丢弃通知类消息 | 通知延迟 | ✅ `EventQueue`（Redis）/ 单实例可换 `InMemoryEventQueue` |
 | DB 主库故障 | 切从库，只读降级 15 分钟 | 短时无法下单 | ⚠️ 需基础设施能力 |
-| Redis 全挂 | 关缓存直查 DB，限流至 30% | 页面变慢 | ⚠️ 相关端口无实现 |
+| Redis 全挂 | 自动退化：幂等/锁/队列/看板累加器走进程内实现；限流仍在应用层 | 页面略慢，**多实例幂等失效** | ✅ 已实现（`RedisInfraConfiguration`），但需注意多实例语义 |
 
 ---
 
@@ -284,7 +284,8 @@ HTTP 指标已配好 SLO 直方图桶（`50ms,200ms,800ms,3s`），对应 [性�
 ## 8. 已知缺口（本文档范围内）
 
 1. 无分布式调度（多实例重复跑任务，见第 2.2 节）。
-2. `wxmc.jobs.enabled` 无效。
+2. `wxmc.jobs.enabled` 无效（`JobsProperties` 未被使用）。
 3. 读写分离、分区、归档、OLAP、ES 均未实现（大型档需要额外开发）。
-4. `EventQueue` / `LiveMetricsCache` / `BillStorage` 无实现，回调异步处理与看板今日数据因此不可用。
-5. 压测未执行，本文档所有 SLO 都是**设计目标**而非实测值，见 [性能文档](performance.md#已知未完成的压测)。
+4. 熔断未实现（见 [性能文档第 5 节](performance.md#5-稳定性防护实现了哪些没实现哪些)），微信抖动时只能靠限流 + 快速失败兜。
+5. `wxmc.storage.bill-dir` 与代码读取的 `wxmc.bill.dir` 键名不一致 → 改 yml 不生效（默认 `./data/bills`）。
+6. 压测未执行，本文档所有 SLO 都是**设计目标**而非实测值，见 [性能文档](performance.md#6-已知未完成的压测诚实清单)。

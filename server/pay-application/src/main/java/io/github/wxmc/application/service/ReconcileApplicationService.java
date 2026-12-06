@@ -8,6 +8,7 @@ import io.github.wxmc.application.port.BillStorage;
 import io.github.wxmc.application.port.ChannelRegistry;
 import io.github.wxmc.application.port.PaymentOrderRepository;
 import io.github.wxmc.application.port.ReconcileRepository;
+import io.github.wxmc.application.port.RefundOrderRepository;
 import io.github.wxmc.application.support.ReconcileDiffAction;
 import io.github.wxmc.domain.audit.AuditAction;
 import io.github.wxmc.domain.channel.BillQuery;
@@ -64,6 +65,9 @@ public class ReconcileApplicationService {
     private final ChannelRegistry channels;
     private final BillStorage billStorage;
     private final PaymentOrderRepository orders;
+    private final RefundOrderRepository refunds;
+    private final OrderApplicationService orderService;
+    private final RefundApplicationService refundService;
     private final PaymentStateRecorder recorder;
     private final AuditService audit;
     private final ReconcileEngine engine = new ReconcileEngine();
@@ -72,13 +76,19 @@ public class ReconcileApplicationService {
 
     public ReconcileApplicationService(ReconcileRepository reconcile, MerchantApplicationService merchants,
                                        ChannelRegistry channels, BillStorage billStorage,
-                                       PaymentOrderRepository orders, PaymentStateRecorder recorder,
-                                       AuditService audit, TransactionTemplate tx, Clock clock) {
+                                       PaymentOrderRepository orders, RefundOrderRepository refunds,
+                                       OrderApplicationService orderService,
+                                       RefundApplicationService refundService,
+                                       PaymentStateRecorder recorder, AuditService audit,
+                                       TransactionTemplate tx, Clock clock) {
         this.reconcile = reconcile;
         this.merchants = merchants;
         this.channels = channels;
         this.billStorage = billStorage;
         this.orders = orders;
+        this.refunds = refunds;
+        this.orderService = orderService;
+        this.refundService = refundService;
         this.recorder = recorder;
         this.audit = audit;
         this.tx = tx;
@@ -193,14 +203,95 @@ public class ReconcileApplicationService {
             result = engine.comparePayments(reconcile.streamLocalOrders(merchant.id(), dayStart, dayEnd),
                 reconcile.streamStagingRows(batchId), sink);
         } else {
-            // 资金账单：本 MVP 只做完整性校验与留存，手续费差异核算在 P1 打开
-            result = new ReconcileEngine.CompareResult(0, 0, 0, 0, 0, 0);
+            // 资金账单：核对当日手续费总额（D06）。逐笔比对需要手续费明细挂到订单上，
+            // 目前先用"总额口径"发现费率配置错误——这是 D06 最常见、也最影响对账的成因。
+            result = compareFundFees(batchId, merchant, dayStart, dayEnd, sink);
+        }
+        ReconcileDiff totalsDiff = verifyAggregateTotals(batchId, merchant, billType, billDate, dayStart, dayEnd,
+            buffer);
+        if (totalsDiff != null) {
+            buffer.add(totalsDiff);
+            if (totalsDiff.assetLossRisk()) {
+                risk[0]++;
+            }
         }
         for (int from = 0; from < buffer.size(); from += DIFF_BATCH_SIZE) {
             List<ReconcileDiff> slice = buffer.subList(from, Math.min(from + DIFF_BATCH_SIZE, buffer.size()));
             reconcile.saveDiffs(batchId, List.copyOf(slice));
         }
-        return new CompareOutcome(result.totalDiffs(), risk[0]);
+        // 差异数以"实际落库条数"为准：引擎的 totalDiffs 不含资金账单的手续费差异与汇总层差异，
+        // 用它做监控口径会漏报（企划书 13.8：每日对账差异数非零即告警）。
+        return new CompareOutcome(buffer.size(), risk[0]);
+    }
+
+    /**
+     * 资金账单：本地手续费合计 vs 账单手续费合计（差异码 D06）。
+     */
+    private ReconcileEngine.CompareResult compareFundFees(long batchId, Merchant merchant, Instant dayStart,
+                                                          Instant dayEnd, ReconcileEngine.DiffSink sink) {
+        Money localFee = Money.ZERO;
+        java.util.Iterator<PaymentOrder> paidOrders = orders.streamPaidOrdersOfDay(merchant.id(), dayStart, dayEnd);
+        while (paidOrders.hasNext()) {
+            localFee = localFee.plus(paidOrders.next().feeAmount());
+        }
+        Money channelFee = Money.ZERO;
+        java.util.Iterator<BillRow> rows = reconcile.streamStagingRows(batchId);
+        while (rows.hasNext()) {
+            channelFee = channelFee.plus(rows.next().feeAmount());
+        }
+        if (localFee.equals(channelFee)) {
+            return new ReconcileEngine.CompareResult(0, 0, 0, 0, 0, 0);
+        }
+        sink.accept(ReconcileDiff.of(DiffCode.D06, "", null, localFee, channelFee,
+            "当日手续费合计不一致：本地 " + localFee.toYuanString() + "，资金账单 " + channelFee.toYuanString()
+                + "（多为费率配置错误，请核对商户费率表并追溯历史）"));
+        return new ReconcileEngine.CompareResult(0, 0, 0, 0, 0, 0);
+    }
+
+    /**
+     * 汇总层校验（企划书 13.2 第 5 步）：本地当日合计 vs 账单汇总行。
+     *
+     * <p>逐笔都对上但总额对不上，通常意味着"有订单没进账单比对范围"（例如跨日支付、
+     * 时区边界）。这一层能在逐笔差异之外再多抓一类问题。</p>
+     */
+    private ReconcileDiff verifyAggregateTotals(long batchId, Merchant merchant, BillType billType,
+                                                LocalDate billDate, Instant dayStart, Instant dayEnd,
+                                                List<ReconcileDiff> alreadyFound) {
+        if (billType == BillType.FUND) {
+            return null;
+        }
+        // 逐笔比对已经发现差异时，总额天然不等，这里不重复报（否则一条差异会变成两条工单）
+        if (!alreadyFound.isEmpty()) {
+            return null;
+        }
+        Money localSum = Money.ZERO;
+        if (billType == BillType.TRADE) {
+            java.util.Iterator<PaymentOrder> paidOrders = orders.streamPaidOrdersOfDay(merchant.id(), dayStart,
+                dayEnd);
+            while (paidOrders.hasNext()) {
+                localSum = localSum.plus(paidOrders.next().paidAmount());
+            }
+        } else {
+            java.util.Iterator<io.github.wxmc.domain.reconcile.LocalRefundSnapshot> localRefunds =
+                reconcile.streamLocalRefunds(merchant.id(), dayStart, dayEnd);
+            while (localRefunds.hasNext()) {
+                localSum = localSum.plus(localRefunds.next().amount());
+            }
+        }
+        // 对照方必须是渠道账单（staging 行）的合计，不能用"差异列表"求和：
+        // 无差异时差异列表恒为空，那样比较的永远是"本地 vs 0"，干净的一天也会被报成 D03 资损。
+        Money channelSum = Money.ZERO;
+        java.util.Iterator<BillRow> channelRows = reconcile.streamStagingRows(batchId);
+        while (channelRows.hasNext()) {
+            BillRow row = channelRows.next();
+            channelSum = channelSum.plus(billType == BillType.TRADE ? row.amount() : row.refundAmount());
+        }
+        if (!localSum.equals(channelSum)) {
+            return ReconcileDiff.of(DiffCode.D03, "", null, localSum, channelSum,
+                "汇总层不一致（" + billDate + "）：本地合计 " + localSum.toYuanString() + "，账单合计 "
+                    + channelSum.toYuanString() + "，差额 " + channelSum.minus(localSum).toYuanString());
+        }
+        return null;
     }
 
     private Money sumRows(List<BillRow> rows, BillType billType) {
@@ -290,10 +381,12 @@ public class ReconcileApplicationService {
         return switch (code) {
             case D01 -> java.util.Set.of(ReconcileDiffAction.REBUILD_ORDER, ReconcileDiffAction.FREEZE,
                 ReconcileDiffAction.IGNORE);
-            case D02 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
+            case D02 -> java.util.Set.of(ReconcileDiffAction.CLOSE_ORDER, ReconcileDiffAction.FREEZE,
+                ReconcileDiffAction.IGNORE);
             case D03 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
             case D04 -> java.util.Set.of(ReconcileDiffAction.SYNC_STATUS, ReconcileDiffAction.IGNORE);
-            case D05 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
+            case D05 -> java.util.Set.of(ReconcileDiffAction.RESEND_REFUND, ReconcileDiffAction.FREEZE,
+                ReconcileDiffAction.IGNORE);
             case D06 -> java.util.Set.of(ReconcileDiffAction.FREEZE, ReconcileDiffAction.IGNORE);
             case D07 -> java.util.Set.of(ReconcileDiffAction.MARK_DUPLICATE, ReconcileDiffAction.IGNORE);
         };
@@ -303,9 +396,41 @@ public class ReconcileApplicationService {
         switch (action) {
             case REBUILD_ORDER -> rebuildOrder(merchantId, diff, context);
             case SYNC_STATUS -> syncStatus(diff, context);
+            case CLOSE_ORDER -> closePhantomOrder(diff, context);
+            case RESEND_REFUND -> resendRefund(diff, context);
             case MARK_DUPLICATE, FREEZE, IGNORE -> { }
             default -> throw new DomainException(ErrorCodes.PARAM_INVALID, "不支持的差异处理动作");
         }
+    }
+
+    /**
+     * D02 短款：本地有单、渠道无记录 → 主动查单确认后关单（标 PHANTOM，不删原记录）。
+     */
+    private void closePhantomOrder(ReconcileDiff diff, AuditContext context) {
+        if (diff.diffCode() != DiffCode.D02) {
+            throw new DomainException(ErrorCodes.PARAM_INVALID, "只有短款（D02）允许关单");
+        }
+        orderService.syncFromChannel(diff.outTradeNo(), DataScope.all(), context);
+        PaymentOrder order = orders.findByOutTradeNo(diff.outTradeNo())
+            .orElseThrow(() -> new DomainException(ErrorCodes.ORDER_NOT_FOUND, "本地订单不存在"));
+        if (order.status().isPaidLike()) {
+            throw new DomainException(ErrorCodes.ORDER_ALREADY_PAID,
+                "查单后发现该订单实际上已支付，不能按短款关单（请按 D04 状态不符处理）");
+        }
+        orderService.close(diff.outTradeNo(), "对账短款：渠道无记录（PHANTOM）", DataScope.all(), context);
+    }
+
+    /**
+     * D05 退款差异：本地有退款、渠道无 → 用同一 {@code out_refund_no} 重发（渠道侧幂等）。
+     */
+    private void resendRefund(ReconcileDiff diff, AuditContext context) {
+        if (diff.diffCode() != DiffCode.D05 || diff.outRefundNo() == null) {
+            throw new DomainException(ErrorCodes.PARAM_INVALID,
+                "只有退款差异（D05）允许重发退款，且必须带退款单号");
+        }
+        var refund = refunds.findByOutRefundNo(diff.outRefundNo())
+            .orElseThrow(() -> new DomainException(ErrorCodes.REFUND_NOT_FOUND, "本地退款单不存在"));
+        refundService.submitToChannel(refund.id(), context);
     }
 
     /**
@@ -319,9 +444,14 @@ public class ReconcileApplicationService {
             if (orders.findByOutTradeNo(diff.outTradeNo()).isPresent()) {
                 throw new DomainException(ErrorCodes.ORDER_DUPLICATED, "该单号已存在，不能重复补录");
             }
+            // appid/sub_appid 必须从商户主档带出：PaymentOrder 的构建不变式要求它们非空，
+            // 缺了会让整条"长款补录"路径直接 NPE —— 而长款正是最需要当天补回来的一类差异。
+            Merchant merchant = merchants.get(merchantId, DataScope.all());
             PaymentOrder order = PaymentOrder.builder()
                 .outTradeNo(diff.outTradeNo())
                 .merchantId(merchantId)
+                .appId(merchant.appId())
+                .subAppId(merchant.subAppId())
                 .channel(io.github.wxmc.domain.channel.ChannelType.WECHAT_PAY)
                 .payMethod(io.github.wxmc.domain.channel.PayMethod.JSAPI)
                 .amount(diff.channelAmount())

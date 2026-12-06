@@ -35,9 +35,11 @@ async function makeRouter(path = '/login'): Promise<Router> {
 function loginAs(permissions: string[]): void {
   const store = useAuthStore()
   const profile: CurrentUser = {
-    userId: 'U0001',
+    userId: 1,
     username: 'admin',
     displayName: '超级管理员',
+    mfaBound: true,
+    mustChangePassword: false,
     roles: ['SUPER_ADMIN'],
     permissions,
     dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
@@ -67,11 +69,13 @@ describe('错误页', () => {
     setActivePinia(createPinia())
     const store = useAuthStore()
     store.applyProfile({
-      userId: 'U0001',
+      userId: 5,
       username: 'demo',
       displayName: '演示账号',
+      mfaBound: false,
+      mustChangePassword: false,
       roles: ['OPERATOR'],
-      permissions: ['order:view'],
+      permissions: ['order:read'],
       dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
     })
 
@@ -93,7 +97,7 @@ describe('主框架', () => {
   it('菜单按权限点过滤，并展示当前用户', async () => {
     const router = await makeRouter('/orders')
     setActivePinia(createPinia())
-    loginAs(['dashboard:view', 'order:view'])
+    loginAs(['report:read', 'order:read'])
 
     const wrapper = mount(BasicLayout, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
     const menuText = wrapper.find('.layout__menu').text()

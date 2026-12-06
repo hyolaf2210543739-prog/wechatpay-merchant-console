@@ -191,12 +191,16 @@ public class CoreBeansConfiguration {
                                                                    ChannelRegistry channelRegistry,
                                                                    BillStorage billStorage,
                                                                    PaymentOrderRepository paymentOrderRepository,
+                                                                   RefundOrderRepository refundOrderRepository,
+                                                                   OrderApplicationService orderService,
+                                                                   RefundApplicationService refundService,
                                                                    PaymentStateRecorder recorder,
                                                                    AuditService auditService,
                                                                    TransactionTemplate transactionTemplate,
                                                                    Clock clock) {
         return new ReconcileApplicationService(reconcileRepository, merchantService, channelRegistry, billStorage,
-            paymentOrderRepository, recorder, auditService, transactionTemplate, clock);
+            paymentOrderRepository, refundOrderRepository, orderService, refundService, recorder, auditService,
+            transactionTemplate, clock);
     }
 
     @Bean

@@ -11,6 +11,7 @@ import io.github.wxmc.application.fake.FakeLiveMetricsCache;
 import io.github.wxmc.application.fake.FakeLoginAttemptStore;
 import io.github.wxmc.application.fake.FakeMerchantCertRepository;
 import io.github.wxmc.application.fake.FakeMerchantRepository;
+import io.github.wxmc.application.fake.FakeMerchantSecretRepository;
 import io.github.wxmc.application.fake.FakeNotifyLogRepository;
 import io.github.wxmc.application.fake.FakePaymentOrderRepository;
 import io.github.wxmc.application.fake.FakeReconcileRepository;
@@ -28,6 +29,7 @@ import io.github.wxmc.application.service.CallbackApplicationService;
 import io.github.wxmc.application.service.CertApplicationService;
 import io.github.wxmc.application.service.MaintenanceApplicationService;
 import io.github.wxmc.application.service.MerchantApplicationService;
+import io.github.wxmc.application.service.MerchantSecretApplicationService;
 import io.github.wxmc.application.service.MiniProgramApplicationService;
 import io.github.wxmc.application.service.NotifyProcessingService;
 import io.github.wxmc.application.service.OrderApplicationService;
@@ -49,7 +51,9 @@ import io.github.wxmc.domain.order.OrderSource;
 import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.refund.RefundOrder;
 import io.github.wxmc.domain.refund.RefundStatus;
+import io.github.wxmc.domain.merchant.MerchantCert;
 import io.github.wxmc.domain.security.SealedSecret;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -74,6 +78,7 @@ public final class AppFixture {
     public final FakeRefundOrderRepository refundOrders = new FakeRefundOrderRepository(log);
     public final FakeMerchantRepository merchants = new FakeMerchantRepository(log);
     public final FakeMerchantCertRepository certs = new FakeMerchantCertRepository(log);
+    public final FakeMerchantSecretRepository merchantSecrets = new FakeMerchantSecretRepository(log);
     public final FakeChannel channel = new FakeChannel(log);
     public final FakeChannelRegistry channels = new FakeChannelRegistry(channel);
     public final FakeSecretCipher cipher = new FakeSecretCipher();
@@ -115,7 +120,8 @@ public final class AppFixture {
     public final NotifyProcessingService notifyService = new NotifyProcessingService(notifyLogs, orders,
         refundOrders, refundService, recorder, codec, clock);
     public final ReconcileApplicationService reconcileService = new ReconcileApplicationService(reconcile,
-        merchantService, channels, billStorage, orders, recorder, audit, tx, clock);
+        merchantService, channels, billStorage, orders, refundOrders, orderService, refundService, recorder, audit,
+        tx, clock);
     public final ReportApplicationService reportService = new ReportApplicationService(orders, refundOrders,
         reportDaily, liveMetrics, merchants, certs, reconcile, tx, clock);
     public final AuthApplicationService authService = new AuthApplicationService(users, sessions, attempts, hasher,
@@ -124,6 +130,8 @@ public final class AppFixture {
         new UserAdminApplicationService(users, sessions, hasher, audit, clock);
     public final CertApplicationService certService = new CertApplicationService(certs, merchants, cipher, audit,
         tx, clock);
+    public final MerchantSecretApplicationService secretService = new MerchantSecretApplicationService(merchants,
+        merchantSecrets, cipher, audit, tx, clock);
     public final MaintenanceApplicationService maintenanceService = new MaintenanceApplicationService(orders,
         merchantService, orderService, refundService, certService, reconcileService, reportService, notifyService,
         callbackService, audit, queue, clock);
@@ -151,6 +159,19 @@ public final class AppFixture {
             .appId("wx" + String.format("%016d", id))
             .feeRateBp(60)
             .status(MerchantStatus.ACTIVE)
+            .createdAt(DEFAULT_NOW)
+            .build();
+    }
+
+    public static Merchant pendingMerchant(long id) {
+        return Merchant.builder()
+            .id(id)
+            .merchantNo("MCH" + String.format("%09d", id))
+            .name("待启用商户-" + id)
+            .type(io.github.wxmc.domain.merchant.MerchantType.NORMAL)
+            .appId("wx" + String.format("%016d", id))
+            .feeRateBp(60)
+            .status(MerchantStatus.PENDING)
             .createdAt(DEFAULT_NOW)
             .build();
     }
@@ -226,6 +247,22 @@ public final class AppFixture {
 
     public static SealedSecret sealed(String plaintext) {
         return new FakeSecretCipher().seal(plaintext);
+    }
+
+    /** 给商户登记一张有效的 API 证书（回调验签与启用的前置条件）。 */
+    public MerchantCert seedActiveCert(long merchantId) {
+        MerchantCert cert = MerchantCert.builder()
+            .id(merchantId)
+            .merchantId(merchantId)
+            .serialNo("SERIAL-" + merchantId)
+            .privateKeySecret(sealed("-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----"))
+            .notBefore(clock.instant().minus(Duration.ofDays(1)))
+            .notAfter(clock.instant().plus(Duration.ofDays(365)))
+            .createdAt(clock.instant())
+            .status(MerchantCert.CertStatus.ACTIVE)
+            .build();
+        certs.insert(cert);
+        return cert;
     }
 
     /** 处于"退款在途"的订单（REFUNDING），用于验证三态回写。 */

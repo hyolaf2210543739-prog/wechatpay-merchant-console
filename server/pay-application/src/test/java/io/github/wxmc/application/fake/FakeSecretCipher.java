@@ -19,8 +19,10 @@ public final class FakeSecretCipher implements SecretCipher {
         if (plaintext == null) {
             throw new DomainException(ErrorCodes.PARAM_INVALID, "明文不能为空");
         }
-        return new SealedSecret(PREFIX + plaintext, "wrapped-dek", "kek-test-1", 1,
-            SealedSecret.ALG_AES_256_GCM);
+        // 用 Base64 扮一次"密文"：可逆但绝不含明文，这样才能断言"库里没有明文"
+        String cipherText = PREFIX + java.util.Base64.getEncoder()
+            .encodeToString(plaintext.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new SealedSecret(cipherText, "wrapped-dek", "kek-test-1", 1, SealedSecret.ALG_AES_256_GCM);
     }
 
     @Override
@@ -33,7 +35,12 @@ public final class FakeSecretCipher implements SecretCipher {
         if (!cipherText.startsWith(PREFIX)) {
             throw new DomainException(ErrorCodes.SECRET_DECRYPT_FAILED, "密文格式不正确");
         }
-        return cipherText.substring(PREFIX.length());
+        try {
+            return new String(java.util.Base64.getDecoder().decode(cipherText.substring(PREFIX.length())),
+                java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
+            throw new DomainException(ErrorCodes.SECRET_DECRYPT_FAILED, "密文格式不正确");
+        }
     }
 
     @Override

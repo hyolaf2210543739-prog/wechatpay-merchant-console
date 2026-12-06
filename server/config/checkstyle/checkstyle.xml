@@ -72,8 +72,16 @@
       <property name="max" value="120"/>
       <property name="countEmpty" value="false"/>
     </module>
+    <!-- 方法参数 ≤12；构造器放宽到 16：record 的规范构造器与显式依赖装配
+         （六边形架构里一个用例 10+ 个端口依赖是正常的）不该按"方法过长的异味"处理，
+         真正要拦的是"方法参数一长串"这种难读的写法。 -->
     <module name="ParameterNumber">
       <property name="max" value="12"/>
+      <property name="tokens" value="METHOD_DEF"/>
+    </module>
+    <module name="ParameterNumber">
+      <property name="max" value="16"/>
+      <property name="tokens" value="CTOR_DEF"/>
     </module>
     <module name="CyclomaticComplexity">
       <property name="max" value="16"/>

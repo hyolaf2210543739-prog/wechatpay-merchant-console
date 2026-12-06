@@ -157,8 +157,12 @@ public final class PaymentOrder {
      */
     public Optional<OrderStateTransition> markPrepayCreated(String newPrepayId, OrderSource source, Instant at) {
         if (status == OrderStatus.PAYING) {
-            if (newPrepayId != null) {
+            if (newPrepayId != null && !newPrepayId.equals(this.prepayId)) {
+                // 换发凭证是"内容更新"而不是状态迁移：版本必须增长，否则仓储的乐观锁
+                // （expectedVersion = 领域版本 − 1）永远命中不了，新 prepay_id 落不了库，
+                // 排查"用户付不了"时看到的会是上一次的过期凭证。
                 this.prepayId = newPrepayId;
+                this.version++;
             }
             return Optional.empty();
         }

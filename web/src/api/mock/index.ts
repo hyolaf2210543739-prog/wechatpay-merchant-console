@@ -141,7 +141,7 @@ export function createMockAdapter(delay = DEFAULT_DELAY): AxiosAdapter {
       const payload: MockResponsePayload = {
         status: 404,
         body: {
-          code: 10007,
+          code: '10006',
           message: `Mock 未实现该接口：${method} ${path}`,
           data: null,
           trace_id: request.headers['x-trace-id'] ?? '',
@@ -150,8 +150,7 @@ export function createMockAdapter(delay = DEFAULT_DELAY): AxiosAdapter {
       return toAxiosResponse(config, payload)
     }
 
-    request.params = matched.params
-    const payload = buildResponse(request, matched.handler)
+    const payload = buildResponse(request, matched)
     return toAxiosResponse(config, payload)
   }
 }

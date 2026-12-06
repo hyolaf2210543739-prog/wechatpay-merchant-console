@@ -23,14 +23,16 @@ export const useAuthStore = defineStore('auth', () => {
   const dataScope = ref<DataScope>(EMPTY_SCOPE)
   const pendingChallenge = ref<string | null>(null)
   const loading = ref(false)
+  /** 后端要求强制改密：为 true 时守卫只放行改密页 */
+  const mustChangePassword = ref(false)
 
   const isAuthenticated = computed(() => user.value !== null && accessToken.value !== null)
   const displayName = computed(() => user.value?.displayName ?? '未登录')
+  const mfaBound = computed(() => user.value?.mfaBound ?? false)
 
   /**
-   * 权限判断：支持通配符
-   * - `*` 全权限（超管）
-   * - `order:*` 匹配 order: 前缀下的全部权限
+   * 权限判断：后端权限点是 `模块:动作` 的扁平码（如 order:read、reconcile:handle），
+   * 这里额外支持 `*` 全通配与 `order:*` 模块通配，便于菜单/按钮少写枚举。
    */
   function hasPermission(code: string | string[]): boolean {
     const list = permissions.value
@@ -41,9 +43,7 @@ export const useAuthStore = defineStore('auth', () => {
       if (item === '') return true
       return list.some((granted) => {
         if (granted === '*' || granted === item) return true
-        // 已授予的模块通配，如 order:* 覆盖 order:view / order:close
         if (granted.endsWith(':*') && item.startsWith(granted.slice(0, -1))) return true
-        // 要求的模块通配，如要求 order:* 时已授予 order:view 也算满足
         if (item.endsWith(':*') && granted.startsWith(item.slice(0, -1))) return true
         return false
       })
@@ -52,9 +52,10 @@ export const useAuthStore = defineStore('auth', () => {
 
   function applyProfile(profile: CurrentUser): void {
     user.value = profile
-    permissions.value = [...profile.permissions]
-    roles.value = [...profile.roles]
+    permissions.value = [...(profile.permissions ?? [])]
+    roles.value = [...(profile.roles ?? [])]
     dataScope.value = profile.dataScope ?? EMPTY_SCOPE
+    mustChangePassword.value = profile.mustChangePassword === true
     accessToken.value = tokenStore.getAccessToken()
   }
 
@@ -65,6 +66,7 @@ export const useAuthStore = defineStore('auth', () => {
     dataScope.value = EMPTY_SCOPE
     accessToken.value = null
     pendingChallenge.value = null
+    mustChangePassword.value = false
     tokenStore.clear()
   }
 
@@ -75,6 +77,7 @@ export const useAuthStore = defineStore('auth', () => {
       const result = await authApi.login({ username, password })
       if (result.requiresMfa) {
         pendingChallenge.value = result.challengeToken
+        mustChangePassword.value = result.mustChangePassword === true
         return { requiresMfa: true }
       }
       accessToken.value = tokenStore.getAccessToken()
@@ -128,11 +131,15 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     try {
       await authApi.logout()
-    } catch {
-      /* 登出失败也要清本地态 */
     } finally {
       reset()
     }
+  }
+
+  /** 改密成功后解除强制改密 */
+  function clearMustChangePassword(): void {
+    mustChangePassword.value = false
+    if (user.value) user.value = { ...user.value, mustChangePassword: false }
   }
 
   return {
@@ -143,8 +150,10 @@ export const useAuthStore = defineStore('auth', () => {
     dataScope,
     pendingChallenge,
     loading,
+    mustChangePassword,
     isAuthenticated,
     displayName,
+    mfaBound,
     hasPermission,
     login,
     verifyMfa,
@@ -153,5 +162,6 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     reset,
     applyProfile,
+    clearMustChangePassword,
   }
 })

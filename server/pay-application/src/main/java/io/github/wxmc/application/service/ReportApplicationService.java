@@ -12,7 +12,7 @@ import io.github.wxmc.domain.common.DomainException;
 import io.github.wxmc.domain.common.ErrorCodes;
 import io.github.wxmc.domain.merchant.Merchant;
 import io.github.wxmc.domain.money.Money;
-import io.github.wxmc.domain.order.OrderStatus;
+import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
 import io.github.wxmc.domain.report.DailyAggregate;
 import io.github.wxmc.domain.report.ReportMetrics;
@@ -84,19 +84,22 @@ public class ReportApplicationService {
         Map<Long, String> nameIndex = new HashMap<>();
         all.forEach(merchant -> nameIndex.put(merchant.id(), merchant.merchantNo()));
 
-        List<PaymentOrderRepository.OrderAggregateRow> orderRows =
-            orders.aggregateByMerchant(dayStart, dayEnd, merchantIds);
+        // 口径（企划书 13.7）：交易金额 = 周期内「进入 PAID」的订单金额合计，不扣退款。
+        // 因此必须按 paid_at 取数、且包含之后又退款/已全退的订单——
+        // 若按「当前状态 == PAID」过滤，当日支付当日全额退款的订单会被漏计，
+        // 结果是退款率 > 100%、实收为负，财务会立刻判定报表不可信。
+        Map<String, DailyAggregate> aggregates = new LinkedHashMap<>();
+        for (Merchant merchant : all) {
+            java.util.Iterator<PaymentOrder> paidOrders =
+                orders.streamPaidOrdersOfDay(merchant.id(), dayStart, dayEnd);
+            while (paidOrders.hasNext()) {
+                PaymentOrder order = paidOrders.next();
+                accumulate(aggregates, order.merchantId(), order.storeId(), statDate,
+                    order.paidAmount(), order.feeAmount(), 1L);
+            }
+        }
         List<RefundOrderRepository.RefundAggregateRow> refundRows =
             refunds.aggregateSuccessByMerchant(dayStart, dayEnd, merchantIds);
-
-        Map<String, DailyAggregate> aggregates = new LinkedHashMap<>();
-        for (PaymentOrderRepository.OrderAggregateRow row : orderRows) {
-            if (row.status() != OrderStatus.PAID) {
-                continue;
-            }
-            accumulate(aggregates, row.merchantId(), row.storeId(), statDate,
-                Money.ofCents(row.amountSum()), Money.ofCents(row.feeSum()), row.orderCount());
-        }
         for (RefundOrderRepository.RefundAggregateRow row : refundRows) {
             accumulateRefund(aggregates, row.merchantId(), row.storeId(), statDate,
                 Money.ofCents(row.amountSum()), row.refundCount());

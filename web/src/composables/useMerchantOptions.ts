@@ -1,9 +1,9 @@
 /** 商户下拉选项：只拉一次，供筛选器共用 */
 import { ref } from 'vue'
-import { listAllMerchants } from '@/api/merchants'
-import type { Merchant } from '@/api/types'
+import { listMerchants } from '@/api/merchants'
+import type { MerchantView } from '@/api/types'
 
-const merchants = ref<Merchant[]>([])
+const merchants = ref<MerchantView[]>([])
 const loaded = ref(false)
 const loading = ref(false)
 
@@ -13,7 +13,7 @@ export function useMerchantOptions() {
     if (loaded.value && !force) return
     loading.value = true
     try {
-      merchants.value = await listAllMerchants()
+      merchants.value = await listMerchants({ limit: 100 })
       loaded.value = true
     } catch {
       merchants.value = []
@@ -22,5 +22,10 @@ export function useMerchantOptions() {
     }
   }
 
-  return { merchants, loading, ensureLoaded }
+  function nameOf(merchantId: number | string | null | undefined): string {
+    if (merchantId === null || merchantId === undefined) return '—'
+    return merchants.value.find((item) => String(item.id) === String(merchantId))?.merchantName ?? `商户 ${merchantId}`
+  }
+
+  return { merchants, loading, ensureLoaded, nameOf }
 }

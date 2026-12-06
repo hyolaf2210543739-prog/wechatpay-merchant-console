@@ -179,8 +179,15 @@ public class OrderApplicationService {
         PrepayResult result = channel.prepay(new PrepayCommand(merchants.channelContext(merchant),
             order.outTradeNo(), order.amount(), order.description(), order.payerOpenId(), order.payMethod(),
             order.expireAt(), order.attach(), null));
-        recorder.apply(order, order.markPrepayCreated(result.prepayId(), OrderSource.MANUAL, clock.instant()),
-            OrderSource.MANUAL, context);
+        int versionBefore = order.version();
+        boolean transitioned = recorder.apply(order,
+            order.markPrepayCreated(result.prepayId(), OrderSource.MANUAL, clock.instant()), OrderSource.MANUAL,
+            context);
+        if (!transitioned && order.version() != versionBefore && !orders.update(order)) {
+            // 幂等迁移（订单本来就是 PAYING）：状态没变但 prepay_id 换新了，必须单独落库，
+            // 否则"最后一次下发的凭证"只存在于内存与响应里（排查时看到的是旧凭证）。
+            throw new DomainException(ErrorCodes.ORDER_STATE_ILLEGAL, "订单状态被并发修改，请重试");
+        }
         return new PrepayView(order.outTradeNo(), result.prepayId(), result.codeUrl(), order.status(),
             order.expireAt(), "已重新生成支付凭证");
     }

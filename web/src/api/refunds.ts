@@ -1,29 +1,29 @@
 import { get, post } from './http'
 import { cleanParams } from './params'
 import type {
+  CreateRefundPayload,
   CursorPage,
-  RefundCreatePayload,
-  RefundCreateResult,
   RefundListQuery,
-  RefundQueryResult,
-  RefundSummary,
+  RefundView,
 } from './types'
 
-export async function listRefunds(query: RefundListQuery = {}): Promise<CursorPage<RefundSummary>> {
-  return get<CursorPage<RefundSummary>>('/refunds', {
+export async function listRefunds(query: RefundListQuery = {}): Promise<CursorPage<RefundView>> {
+  return get<CursorPage<RefundView>>('/refunds', {
     params: cleanParams({ ...query, limit: query.limit ?? 20 }),
   })
 }
 
-export async function createRefund(payload: RefundCreatePayload): Promise<RefundCreateResult> {
-  return post<RefundCreateResult>('/refunds', payload)
+/** 发起退款；返回退款单视图（requiresApproval=true 表示待双人复核） */
+export async function createRefund(payload: CreateRefundPayload): Promise<RefundView> {
+  return post<RefundView>('/refunds', payload)
 }
 
 /** 大额退款复核 */
-export async function approveRefund(outRefundNo: string, note: string): Promise<void> {
-  await post<void>(`/refunds/${encodeURIComponent(outRefundNo)}/approve`, { note })
+export async function approveRefund(outRefundNo: string, note: string): Promise<RefundView> {
+  return post<RefundView>(`/refunds/${encodeURIComponent(outRefundNo)}/approve`, { note })
 }
 
-export async function queryRefund(outRefundNo: string): Promise<RefundQueryResult> {
-  return post<RefundQueryResult>(`/refunds/${encodeURIComponent(outRefundNo)}/query`)
+/** 查询退款（主动向渠道确认） */
+export async function queryRefund(outRefundNo: string): Promise<RefundView> {
+  return post<RefundView>(`/refunds/${encodeURIComponent(outRefundNo)}/query`)
 }

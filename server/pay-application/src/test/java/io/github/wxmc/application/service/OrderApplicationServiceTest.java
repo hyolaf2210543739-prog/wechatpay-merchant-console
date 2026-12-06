@@ -156,8 +156,8 @@ class OrderApplicationServiceTest {
     }
 
     @Test
-    @DisplayName("重新拉起支付：响应给出新 prepay_id 且只调一次渠道；已知缺陷 D-2：新凭证未落库")
-    void reprepayIssuesNewPrepayId() {
+    @DisplayName("重新拉起支付：新 prepay_id 必须落库（幂等迁移走内容更新，不追加状态流水）")
+    void reprepayPersistsRefreshedPrepayId() {
         PrepayView created = create(10_000L);
         fixture.channel.prepayResult = new io.github.wxmc.domain.channel.PrepayResult("prepay-2",
             "weixin://wxpay/prepay-2", null, "{}");
@@ -167,11 +167,45 @@ class OrderApplicationServiceTest {
         assertThat(again.prepayId()).isEqualTo("prepay-2");
         assertThat(again.status()).isEqualTo(OrderStatus.PAYING);
         assertThat(fixture.channel.prepayCalls).isEqualTo(2);
+
         PaymentOrder stored = fixture.orders.stored(created.outTradeNo()).orElseThrow();
-        assertThat(fixture.orders.findStateLogs(stored.id())).as("无状态迁移时不追加流水").hasSize(1);
-        // 缺陷 D-2（已报告，需端口/领域侧支持才能修）：PAYING 状态下 markPrepayCreated 返回空迁移，
-        // 记录器因此不调用 update，新 prepay_id 只出现在响应里、没有写进仓储。
-        assertThat(stored.prepayId()).as("已知缺陷 D-2：新 prepay_id 未落库").isEqualTo("prepay-1");
+        assertThat(stored.prepayId()).as("排查“用户付不了”必须能看到最后一次下发的凭证").isEqualTo("prepay-2");
+        assertThat(stored.version()).as("换发凭证也要让版本增长，否则乐观锁写不进去").isEqualTo(2);
+        assertThat(fixture.orders.findStateLogs(stored.id())).as("状态没变就不该追加状态流水").hasSize(1);
+        assertThat(fixture.log.count("order.update")).as("两次写入：PAYING 迁移 + prepay_id 刷新").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("重新拉起支付：渠道重新下发同一个 prepay_id 时不产生多余写入，也不误报并发冲突")
+    void reprepayWithSamePrepayIdDoesNotWriteAgain() {
+        PrepayView created = create(10_000L);
+
+        PrepayView again = fixture.orderService.reprepay(created.outTradeNo(), DataScope.all(), CONTEXT);
+
+        assertThat(again.prepayId()).isEqualTo("prepay-1");
+        PaymentOrder stored = fixture.orders.stored(created.outTradeNo()).orElseThrow();
+        assertThat(stored.version()).as("内容没变就不该涨版本").isEqualTo(1);
+        assertThat(fixture.log.count("order.update")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("下单失败（PAY_FAILED）的订单允许用同一单号重拉支付：状态机现已允许 PAY_FAILED → PAYING")
+    void reprepayFromPayFailedIsAllowed() {
+        fixture.seed(PaymentOrder.builder()
+            .id(41L).outTradeNo("WXMC0000000501").merchantId(MERCHANT_ID).appId("wx0000000000000088")
+            .channel(io.github.wxmc.domain.channel.ChannelType.WECHAT_PAY).payMethod(PayMethod.JSAPI)
+            .amount(io.github.wxmc.domain.money.Money.ofCents(10_000L)).feeRateBp(60)
+            .payerOpenId("oOpenIdABCDEFGH1234").status(OrderStatus.PAY_FAILED)
+            .createdAt(AppFixture.DEFAULT_NOW).expireAt(AppFixture.DEFAULT_NOW.plusSeconds(7200)).build());
+
+        PrepayView again = fixture.orderService.reprepay("WXMC0000000501", DataScope.all(), CONTEXT);
+
+        assertThat(again.status()).isEqualTo(OrderStatus.PAYING);
+        PaymentOrder stored = fixture.orders.stored("WXMC0000000501").orElseThrow();
+        assertThat(stored.status()).isEqualTo(OrderStatus.PAYING);
+        assertThat(stored.prepayId()).isEqualTo("prepay-1");
+        assertThat(fixture.orders.findStateLogs(stored.id())).hasSize(1);
+        assertThat(fixture.orders.findStateLogs(stored.id()).get(0).from()).isEqualTo(OrderStatus.PAY_FAILED);
     }
 
     @Test

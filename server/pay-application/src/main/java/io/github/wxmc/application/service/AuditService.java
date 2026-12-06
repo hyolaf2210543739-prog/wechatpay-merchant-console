@@ -33,7 +33,8 @@ public class AuditService {
                               Object before, Object after, AuditResult result) {
         return repository.append(new AuditLogRepository.AuditAppendix(
             context.traceId(), context.actorType(), context.actorId(), action, resourceType, resourceId,
-            toJson(before), toJson(after), context.ip(), context.userAgent(), result, Instant.now()));
+            toJson(before), toJson(after), context.ip(), context.userAgent(), result,
+            Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)));
     }
 
     public AuditRecord success(AuditContext context, AuditAction action, String resourceType, String resourceId,

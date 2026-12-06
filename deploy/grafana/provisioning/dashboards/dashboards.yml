@@ -1,0 +1,22 @@
+# =============================================================================
+# Grafana 看板自动加载（企划书 15.2 资损看板）
+#
+# ⚠️ 未在本机验证（开发机没有 Docker/Grafana）。验证步骤见 docs/deployment.md。
+#
+# 目录 /var/lib/grafana/dashboards 由 compose 以只读方式挂载 deploy/grafana/dashboards，
+# 因此"改 JSON → 等 10 秒自动重载"是安全的（Grafana 只读，不会回写文件）。
+# =============================================================================
+apiVersion: 1
+
+providers:
+  - name: wxmc-dashboards
+    orgId: 1
+    folder: "微信支付 · 资金安全"
+    folderUid: wxmc-fund
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 10
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

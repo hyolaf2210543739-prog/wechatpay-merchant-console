@@ -1,0 +1,51 @@
+# =============================================================================
+# Prometheus 抓取配置（wxmc 资金安全监控，企划书 15.1 / 15.2）
+#
+# ⚠️ 未在本机验证（开发机没有 Docker）。验证步骤见 docs/deployment.md
+#    （promtool check config /etc/prometheus/prometheus.yml）
+#
+# 抓取方式：走 docker 内部网络直连 wxmc-server:8080，**不经过 nginx**。
+# 理由：/actuator 绝不能暴露到公网（nginx.conf 里已 404），监控也不该占用对外的 443。
+#
+# 指标来源：Spring Boot Actuator + Micrometer（pay-bootstrap 已含
+#   micrometer-registry-prometheus），application.yml 里已开
+#   management.endpoints.web.exposure.include=…,prometheus。
+# =============================================================================
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    stack: wxmc
+    env: production
+
+# 告警规则：内容见 rules/wxmc-alerts.yml（对应企划书附录 C 的告警表）
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # ---- 应用本体：RED 指标（QPS/延迟/错误率）+ 业务指标 ----
+  - job_name: wxmc-server
+    metrics_path: /actuator/prometheus
+    scheme: http
+    static_configs:
+      - targets: ["wxmc-server:8080"]
+        labels:
+          service: wxmc-server
+
+  # ---- Prometheus 自身（规则评估失败、抓取失败要能看见）----
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # ---- MySQL / Redis / Nginx 的 exporter 未纳入默认编排 ----
+  # 4C8G 单机档位为了省内存不跑 mysqld_exporter / redis_exporter / nginx-prometheus-exporter。
+  # 需要数据库与 Redis 细粒度指标时，另起 exporter 容器并在此追加 job，例如：
+  #
+  # - job_name: nginx
+  #   static_configs:
+  #     - targets: ["nginx-exporter:9113"]
+  #
+  # Nginx 侧的 stub_status 已在 deploy/nginx.conf 的 ① :8080 上开放（仅容器网络可达），
+  # 供 nginx-prometheus-exporter 抓取。

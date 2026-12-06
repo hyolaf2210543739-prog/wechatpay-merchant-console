@@ -48,7 +48,7 @@ interface Case {
 const CASES: Case[] = [
   { path: '/', expectText: ['仪表盘', '今日交易金额', '交易趋势'] },
   { path: '/merchants', expectText: ['商户管理', '商户名称'] },
-  { path: '/merchants/M0001', expectText: ['商户详情', '基本信息', '商户 API 证书'] },
+  { path: '/merchants/1', expectText: ['商户详情', '基本信息', '商户 API 证书'] },
   { path: '/orders', expectText: ['订单中心', '已加载'] },
   { path: '/orders/T', expectText: ['订单详情'] },
   { path: '/refunds', expectText: ['退款管理', '复核规则'] },
@@ -57,7 +57,7 @@ const CASES: Case[] = [
   { path: '/users', expectText: ['用户管理', '账号'] },
   { path: '/roles', expectText: ['角色与权限', '权限点'] },
   { path: '/audit', expectText: ['审计日志', '哈希链状态'] },
-  { path: '/system', expectText: ['系统状态', '系统配置'] },
+  { path: '/system', expectText: ['系统状态', '系统约定'] },
   { path: '/profile', expectText: ['个人设置', '修改密码'] },
   { path: '/403', expectText: ['403', '没有访问权限'] },
   { path: '/404', expectText: ['404', '页面不存在'] },

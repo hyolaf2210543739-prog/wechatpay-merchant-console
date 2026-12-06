@@ -1,0 +1,29 @@
+# =============================================================================
+# Grafana 数据源自动配置（企划书 15.1）
+#
+# ⚠️ 未在本机验证（开发机没有 Docker/Grafana）。验证步骤见 docs/deployment.md。
+#
+# uid 固定为 wxmc-prom：资损看板 JSON 里按 uid 引用数据源，
+# 不要让 Grafana 自动生成随机 uid，否则换机器导入看板会丢数据源。
+# =============================================================================
+apiVersion: 1
+
+deleteDatasources:
+  - name: wxmc-prometheus
+    orgId: 1
+
+datasources:
+  - name: wxmc-prometheus
+    uid: wxmc-prom
+    type: prometheus
+    access: proxy
+    orgId: 1
+    # 容器网络内直连 prometheus 服务（同属 wxmc-back 网络）
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+      httpMethod: POST
+      # 看板时间轴默认按上海展示（数据本身是 UTC 存储，展示层转换）
+      timezone: Asia/Shanghai

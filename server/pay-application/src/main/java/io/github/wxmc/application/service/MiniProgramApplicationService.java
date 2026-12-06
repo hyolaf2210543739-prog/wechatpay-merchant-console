@@ -138,7 +138,9 @@ public class MiniProgramApplicationService {
         Objects.requireNonNull(command, "command");
         PrecheckResult precheck = precheck(command.merchantId(), command.storeId(), command.amountCents());
         if (!precheck.payable()) {
-            throw new DomainException(ErrorCodes.MERCHANT_DISABLED, String.join("；", precheck.reasons()));
+            boolean amountIssue = precheck.reasons().stream().anyMatch(reason -> reason.contains("金额"));
+            throw new DomainException(amountIssue ? ErrorCodes.ORDER_AMOUNT_INVALID : ErrorCodes.MERCHANT_DISABLED,
+                String.join("；", precheck.reasons()));
         }
         Merchant merchant = merchants.findById(command.merchantId())
             .orElseThrow(() -> new DomainException(ErrorCodes.MERCHANT_NOT_FOUND, "商户不存在"));

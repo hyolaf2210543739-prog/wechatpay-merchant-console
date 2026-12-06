@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader title="角色与权限" description="RBAC + 数据权限；权限点勾选矩阵决定菜单与按钮可见性。">
       <template #actions>
-        <el-button v-permission="'role:create'" type="primary" @click="openCreate">
+        <el-button v-permission="'role:manage'" type="primary" @click="openCreate">
           <AppIcon name="plus" :size="15" style="margin-right: 5px" />新增角色
         </el-button>
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -10,43 +10,42 @@
     </PageHeader>
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" />
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="后端目前只提供「新建角色」接口（GET/POST /roles），已有角色请在数据库或后续版本的角色编辑接口中调整。"
+    />
 
     <section class="card card--flush">
       <el-table v-loading="loading" :data="roles" row-key="code" stripe style="width: 100%">
-        <el-table-column prop="code" label="角色编码" width="160">
+        <el-table-column prop="code" label="角色编码" width="170">
           <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
         </el-table-column>
         <el-table-column prop="name" label="名称" width="140" />
-        <el-table-column prop="description" label="说明" min-width="220" show-overflow-tooltip />
-        <el-table-column label="权限点" width="110" align="right" class-name="num-cell">
+        <el-table-column label="说明" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.description ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column label="权限点" width="100" align="right" class-name="num-cell">
           <template #default="{ row }">{{ row.permissions.length }}</template>
         </el-table-column>
-        <el-table-column label="数据权限" width="130">
+        <el-table-column label="数据范围" width="130">
           <template #default="{ row }">
-            <el-tag size="small" effect="plain">{{ scopeLabel(row.dataScope.type) }}</el-tag>
+            <el-tag size="small" effect="plain" :type="dictOf('dataScope', row.dataScopeType).effect">
+              {{ labelOf('dataScope', row.dataScopeType) }}
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="用户数" width="90" align="right" class-name="num-cell">
-          <template #default="{ row }">{{ row.userCount }}</template>
-        </el-table-column>
-        <el-table-column label="内置" width="80">
+        <el-table-column label="权限明细" min-width="240">
           <template #default="{ row }">
-            <el-tag v-if="row.builtin" size="small" type="info" effect="plain">内置</el-tag>
-            <span v-else class="text-secondary">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              v-permission="'role:update'"
-              link
-              type="primary"
-              size="small"
-              :disabled="row.builtin"
-              @click="openEdit(row)"
-            >
-              编辑权限
-            </el-button>
+            <div class="perm-inline">
+              <el-tag v-for="code in row.permissions.slice(0, 6)" :key="code" size="small" effect="plain" type="info">
+                {{ code }}
+              </el-tag>
+              <el-tooltip v-if="row.permissions.length > 6" :content="row.permissions.join('、')" placement="top">
+                <el-tag size="small" effect="plain">+{{ row.permissions.length - 6 }}</el-tag>
+              </el-tooltip>
+            </div>
           </template>
         </el-table-column>
         <template #empty>
@@ -55,11 +54,11 @@
       </el-table>
     </section>
 
-    <!-- 权限矩阵 -->
-    <el-drawer v-model="drawerVisible" :title="drawerTitle" size="720px" :close-on-click-modal="false">
-      <el-form :model="form" label-width="90px">
+    <!-- 新增角色 + 权限矩阵 -->
+    <el-drawer v-model="drawerVisible" title="新增角色" size="720px" :close-on-click-modal="false">
+      <el-form :model="form" label-width="96px">
         <el-form-item label="角色编码">
-          <el-input v-model="form.code" :disabled="editingCode !== null" placeholder="大写字母开头，如 FINANCE_ASSIST" />
+          <el-input v-model="form.code" placeholder="大写字母开头，如 FINANCE_ASSIST" />
         </el-form-item>
         <el-form-item label="角色名称">
           <el-input v-model="form.name" />
@@ -67,20 +66,15 @@
         <el-form-item label="说明">
           <el-input v-model="form.description" type="textarea" :rows="2" />
         </el-form-item>
-        <el-form-item label="数据权限">
-          <el-select v-model="form.dataScope.type" style="width: 220px">
-            <el-option label="全部数据" value="ALL" />
-            <el-option label="指定商户" value="MERCHANT" />
-            <el-option label="指定门店" value="STORE" />
-            <el-option label="仅本人" value="SELF" />
+        <el-form-item label="数据范围">
+          <el-select v-model="form.dataScopeType" style="width: 220px">
+            <el-option v-for="item in DATA_SCOPE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
-          <div v-if="form.dataScope.type !== 'ALL'" class="scope-hint text-secondary">
+          <div v-if="form.dataScopeType !== 'ALL'" class="scope-hint text-secondary">
             {{
-              form.dataScope.type === 'MERCHANT'
-                ? '仅能查看所选商户的数据（商户范围由后端按用户绑定关系下发）'
-                : form.dataScope.type === 'STORE'
-                  ? '仅能查看所选门店的数据'
-                  : '仅能查看本人创建的数据'
+              form.dataScopeType === 'MERCHANT'
+                ? '仅能查看被授权商户的数据（授权关系由管理员维护，空集合表示一个都看不到）'
+                : '仅能查看被授权门店的数据'
             }}
           </div>
         </el-form-item>
@@ -100,7 +94,7 @@
           <template #default="{ row }">
             <el-checkbox-group v-model="form.permissions" class="matrix-checks">
               <el-checkbox v-for="item in row.items" :key="item.code" :value="item.code" :label="item.code">
-                {{ item.name }}
+                {{ item.label }}
                 <code class="perm-code">{{ item.code }}</code>
               </el-checkbox>
             </el-checkbox-group>
@@ -122,7 +116,7 @@
           <span class="text-secondary">共勾选 {{ form.permissions.length }} / {{ permissions.length }} 个权限点</span>
           <div>
             <el-button @click="drawerVisible = false">取消</el-button>
-            <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
+            <el-button type="primary" :loading="saving" @click="submit">创建</el-button>
           </div>
         </div>
       </template>
@@ -136,29 +130,44 @@ import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import { createRole, listPermissions, listRoles, updateRole } from '@/api/users'
+import { createRole, listPermissions, listRoles } from '@/api/users'
 import { ApiError } from '@/api/http'
-import type { DataScope, PermissionItem, RoleItem } from '@/api/types'
+import type { DataScopeType, PermissionView, RoleView } from '@/api/types'
+import { DATA_SCOPE_OPTIONS, dictOf, labelOf } from '@/utils/dict'
 
-const roles = ref<RoleItem[]>([])
-const permissions = ref<PermissionItem[]>([])
+const roles = ref<RoleView[]>([])
+const permissions = ref<PermissionView[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 
-const permissionGroups = computed(() => {
-  const groups = new Map<string, PermissionItem[]>()
-  permissions.value.forEach((item) => {
-    const list = groups.get(item.group) ?? []
-    list.push(item)
-    groups.set(item.group, list)
-  })
-  return Array.from(groups.entries()).map(([group, items]) => ({ group, items }))
-})
-
-function scopeLabel(type: string): string {
-  const map: Record<string, string> = { ALL: '全部数据', MERCHANT: '指定商户', STORE: '指定门店', SELF: '仅本人' }
-  return map[type] ?? type
+/** 权限码形如 `order:read`，按前缀分组成"模块"行 */
+const MODULE_LABELS: Record<string, string> = {
+  order: '订单',
+  refund: '退款',
+  merchant: '商户',
+  cert: '证书',
+  reconcile: '对账',
+  report: '报表',
+  data: '数据',
+  user: '用户',
+  role: '角色',
+  audit: '审计',
+  config: '系统',
 }
+
+const permissionGroups = computed(() => {
+  const groups = new Map<string, PermissionView[]>()
+  permissions.value.forEach((item) => {
+    const module = item.code.split(':')[0] ?? item.code
+    const list = groups.get(module) ?? []
+    list.push(item)
+    groups.set(module, list)
+  })
+  return Array.from(groups.entries()).map(([module, items]) => ({
+    group: MODULE_LABELS[module] ?? module,
+    items,
+  }))
+})
 
 async function load(): Promise<void> {
   loading.value = true
@@ -174,50 +183,36 @@ async function load(): Promise<void> {
   }
 }
 
-/* ---- 编辑 / 新增 ---- */
+/* ---- 新增 ---- */
 const drawerVisible = ref(false)
 const saving = ref(false)
-const editingCode = ref<string | null>(null)
 const form = reactive({
   code: '',
   name: '',
   description: '',
   permissions: [] as string[],
-  dataScope: { type: 'ALL', merchantIds: [], storeIds: [] } as DataScope,
+  dataScopeType: 'ALL' as DataScopeType,
 })
 
-const drawerTitle = computed(() => (editingCode.value ? `编辑角色 ${editingCode.value}` : '新增角色'))
-
 function openCreate(): void {
-  editingCode.value = null
   form.code = ''
   form.name = ''
   form.description = ''
   form.permissions = []
-  form.dataScope = { type: 'ALL', merchantIds: [], storeIds: [] }
+  form.dataScopeType = 'ALL'
   drawerVisible.value = true
 }
 
-function openEdit(role: RoleItem): void {
-  editingCode.value = role.code
-  form.code = role.code
-  form.name = role.name
-  form.description = role.description
-  form.permissions = [...role.permissions]
-  form.dataScope = { ...role.dataScope }
-  drawerVisible.value = true
-}
-
-function isGroupAllSelected(items: PermissionItem[]): boolean {
+function isGroupAllSelected(items: PermissionView[]): boolean {
   return items.length > 0 && items.every((item) => form.permissions.includes(item.code))
 }
 
-function isGroupPartiallySelected(items: PermissionItem[]): boolean {
+function isGroupPartiallySelected(items: PermissionView[]): boolean {
   const selected = items.filter((item) => form.permissions.includes(item.code)).length
   return selected > 0 && selected < items.length
 }
 
-function toggleGroup(items: PermissionItem[], checked: boolean): void {
+function toggleGroup(items: PermissionView[], checked: boolean): void {
   const codes = items.map((item) => item.code)
   if (checked) {
     form.permissions = Array.from(new Set([...form.permissions, ...codes]))
@@ -237,19 +232,18 @@ async function submit(): Promise<void> {
   }
   saving.value = true
   try {
-    const payload = {
+    await createRole({
+      code: form.code.trim().toUpperCase(),
       name: form.name.trim(),
-      description: form.description.trim(),
+      description: form.description.trim() || undefined,
       permissions: form.permissions,
-      dataScope: form.dataScope,
-    }
-    if (editingCode.value) await updateRole(editingCode.value, payload)
-    else await createRole(form.code.trim().toUpperCase(), payload)
-    ElMessage.success('已保存')
+      dataScopeType: form.dataScopeType,
+    })
+    ElMessage.success('角色已创建')
     drawerVisible.value = false
     await load()
   } catch (error) {
-    ElMessage.error(error instanceof ApiError ? error.message : '保存失败')
+    ElMessage.error(error instanceof ApiError ? error.message : '创建角色失败')
   } finally {
     saving.value = false
   }
@@ -293,9 +287,16 @@ onMounted(load)
   color: #94a3b8;
 }
 
+.perm-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .scope-hint {
   font-size: 12px;
   margin-top: 4px;
+  width: 100%;
 }
 
 .drawer-footer {

@@ -77,6 +77,7 @@ public class MerchantSecretApplicationService {
     /** 是否已配置（不返回任何密文或明文，只回答"配没配"）。 */
     public Map<String, Boolean> status(long merchantId, DataScope scope) {
         scope.requireMerchantAccess(merchantId);
+        requireMerchant(merchantId);
         return Map.of(
             "apiV3KeyConfigured", secrets.findApiV3Key(merchantId).isPresent(),
             "appSecretConfigured", secrets.findAppSecret(merchantId).isPresent());

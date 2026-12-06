@@ -1,45 +1,35 @@
 <template>
   <div class="page">
-    <PageHeader title="用户管理" description="账号、角色分配与密码重置；角色决定权限点集合。">
+    <PageHeader title="用户管理" description="账号、角色分配与密码重置；角色决定权限点集合与数据范围。">
       <template #actions>
-        <el-button v-permission="'user:create'" type="primary" @click="openCreate">
+        <el-button v-permission="'user:manage'" type="primary" @click="openCreate">
           <AppIcon name="plus" :size="15" style="margin-right: 5px" />新增用户
         </el-button>
-        <el-button :loading="loading" @click="reload">刷新</el-button>
+        <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
     <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" />
 
     <section class="card">
-      <el-form class="filter-bar" @submit.prevent="reload">
+      <el-form class="filter-bar" @submit.prevent="applyFilter">
         <el-form-item label="关键词">
-          <el-input v-model="keyword" placeholder="账号 / 姓名" clearable style="width: 220px" @keyup.enter="reload" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="status" placeholder="全部" clearable style="width: 140px">
-            <el-option label="正常" value="ACTIVE" />
-            <el-option label="已停用" value="DISABLED" />
-            <el-option label="已锁定" value="LOCKED" />
-          </el-select>
+          <el-input v-model="keyword" placeholder="账号 / 姓名" clearable style="width: 220px" @keyup.enter="applyFilter" />
         </el-form-item>
         <el-form-item label=" ">
-          <el-button type="primary" @click="reload">查询</el-button>
+          <el-button type="primary" @click="applyFilter">查询</el-button>
           <el-button @click="reset">重置</el-button>
         </el-form-item>
       </el-form>
     </section>
 
     <section class="card card--flush">
-      <el-table v-loading="loading" :data="items" row-key="id" stripe style="width: 100%">
-        <el-table-column prop="username" label="账号" width="150">
+      <el-table v-loading="loading" :data="filtered" row-key="id" stripe style="width: 100%">
+        <el-table-column label="账号" width="150">
           <template #default="{ row }"><span class="mono">{{ row.username }}</span></template>
         </el-table-column>
         <el-table-column prop="displayName" label="姓名" width="150" />
-        <el-table-column label="手机号" width="140">
-          <template #default="{ row }"><span class="mono">{{ maskMiddle(row.mobile, 3, 4) }}</span></template>
-        </el-table-column>
-        <el-table-column label="角色" min-width="180">
+        <el-table-column label="角色" min-width="200">
           <template #default="{ row }">
             <el-tag v-for="role in row.roles" :key="role" size="small" effect="plain" style="margin-right: 4px">
               {{ role }}
@@ -47,14 +37,27 @@
             <span v-if="row.roles.length === 0" class="text-secondary">未分配</span>
           </template>
         </el-table-column>
-        <el-table-column label="两步验证" width="110">
+        <el-table-column label="数据范围" width="120">
           <template #default="{ row }">
-            <el-tag v-if="row.mfaBound" size="small" type="success" effect="plain">已绑定</el-tag>
+            <el-tag size="small" effect="plain" :type="dictOf('dataScope', row.dataScopeType).effect">
+              {{ labelOf('dataScope', row.dataScopeType) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="动态码" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.mfaEnabled" size="small" type="success" effect="plain">已绑定</el-tag>
             <el-tag v-else size="small" type="info" effect="plain">未绑定</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="110">
           <template #default="{ row }"><StatusTag kind="userStatus" :status="row.status" /></template>
+        </el-table-column>
+        <el-table-column label="强制改密" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.mustChangePassword" size="small" type="warning" effect="plain">是</el-tag>
+            <span v-else class="text-secondary">否</span>
+          </template>
         </el-table-column>
         <el-table-column label="最近登录" width="170">
           <template #default="{ row }">
@@ -63,9 +66,25 @@
         </el-table-column>
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'user:update'" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button v-permission="'user:assign-role'" link type="primary" size="small" @click="openRoles(row)">分配角色</el-button>
-            <el-button v-permission="'user:reset-password'" link type="danger" size="small" @click="onResetPassword(row)">重置密码</el-button>
+            <el-button v-permission="'user:manage'" link type="primary" size="small" @click="openResetPassword(row)">
+              重置密码
+            </el-button>
+            <el-button v-permission="'role:manage'" link type="primary" size="small" @click="openRoles(row)">
+              分配角色
+            </el-button>
+            <el-button
+              v-if="row.status === 'ACTIVE'"
+              v-permission="'user:manage'"
+              link
+              type="danger"
+              size="small"
+              @click="openDisable(row)"
+            >
+              停用
+            </el-button>
+            <el-button v-else v-permission="'user:manage'" link type="success" size="small" @click="onEnable(row)">
+              启用
+            </el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -74,8 +93,7 @@
       </el-table>
 
       <div class="list-foot">
-        <span class="text-secondary">已加载 {{ items.length }} 个用户</span>
-        <el-button v-if="hasMore" :loading="loadingMore" size="small" @click="loadMore">加载更多</el-button>
+        <span class="text-secondary">共 {{ users.length }} 个用户（limit/offset 拉取，最多 {{ PAGE_SIZE }} 条）</span>
       </div>
     </section>
 
@@ -90,12 +108,10 @@
         </el-form-item>
         <el-form-item label="初始密码" prop="password">
           <el-input v-model="createForm.password" show-password placeholder="至少 8 位" />
-        </el-form-item>
-        <el-form-item label="手机号">
-          <el-input v-model="createForm.mobile" placeholder="选填" />
+          <div class="text-secondary" style="font-size: 12px">新用户首次登录会被强制要求修改密码</div>
         </el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="createForm.roles" multiple style="width: 100%" placeholder="可稍后再分配">
+          <el-select v-model="createForm.roleCodes" multiple style="width: 100%" placeholder="可稍后再分配">
             <el-option v-for="role in roles" :key="role.code" :label="`${role.name}（${role.code}）`" :value="role.code" />
           </el-select>
         </el-form-item>
@@ -103,29 +119,6 @@
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
         <el-button type="primary" :loading="creating" @click="submitCreate">提交</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 编辑用户 -->
-    <el-dialog v-model="editVisible" title="编辑用户" width="480px" :close-on-click-modal="false">
-      <el-form label-width="90px">
-        <el-form-item label="姓名">
-          <el-input v-model="editForm.displayName" />
-        </el-form-item>
-        <el-form-item label="手机号">
-          <el-input v-model="editForm.mobile" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="editForm.status" style="width: 100%">
-            <el-option label="正常" value="ACTIVE" />
-            <el-option label="已停用" value="DISABLED" />
-            <el-option label="已锁定" value="LOCKED" />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" :loading="editing" @click="submitEdit">保存</el-button>
       </template>
     </el-dialog>
 
@@ -145,54 +138,102 @@
         <el-button type="primary" :loading="assigning" @click="submitRoles">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 重置密码 -->
+    <el-dialog v-model="resetVisible" title="重置密码" width="460px" :close-on-click-modal="false">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="重置后该用户下次登录会被强制要求修改密码，请通过安全渠道把新密码转交本人。"
+        style="margin-bottom: 14px"
+      />
+      <el-form label-width="96px">
+        <el-form-item label="新密码" required>
+          <el-input v-model="resetInput" show-password placeholder="至少 8 位" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="resetVisible = false">取消</el-button>
+        <el-button type="primary" :loading="resetting" @click="submitResetPassword">确认重置</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 停用用户 -->
+    <el-dialog v-model="disableVisible" title="停用用户" width="440px" :close-on-click-modal="false">
+      <el-form label-width="84px">
+        <el-form-item label="停用原因" required>
+          <el-input v-model="disableReason" type="textarea" :rows="3" maxlength="120" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="disableVisible = false">取消</el-button>
+        <el-button type="danger" :loading="disabling" @click="submitDisable">确认停用</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import { useCursorPagination } from '@/composables/useCursorPagination'
 import {
-  assignUserRoles,
   createUser,
+  disableUser,
+  enableUser,
   listRoles,
   listUsers,
-  patchUser,
+  replaceUserRoles,
   resetUserPassword,
 } from '@/api/users'
 import { ApiError } from '@/api/http'
-import type { RoleItem, UserItem, UserStatus } from '@/api/types'
+import type { RoleView, UserView } from '@/api/types'
+import { dictOf, labelOf } from '@/utils/dict'
 import { formatDateTime } from '@/utils/datetime'
-import { maskMiddle } from '@/utils/format'
 
+const PAGE_SIZE = 200
+
+const users = ref<UserView[]>([])
+const roles = ref<RoleView[]>([])
+const loading = ref(false)
+const errorMessage = ref('')
 const keyword = ref('')
-const status = ref('')
-const roles = ref<RoleItem[]>([])
+const applied = ref('')
 
-const { items, loading, loadingMore, hasMore, errorMessage, loadFirstPage, loadMore } =
-  useCursorPagination<UserItem>((cursor, limit) =>
-    listUsers({ cursor, limit, keyword: keyword.value.trim(), status: status.value }),
+/** 后端 /users 只支持 limit+offset，没有关键词检索，这里做本地过滤 */
+const filtered = computed(() => {
+  const term = applied.value.trim()
+  if (term === '') return users.value
+  return users.value.filter(
+    (user) => user.username.includes(term) || user.displayName.includes(term),
   )
+})
 
-function reload(): void {
-  void loadFirstPage()
+function applyFilter(): void {
+  applied.value = keyword.value
 }
 
 function reset(): void {
   keyword.value = ''
-  status.value = ''
-  reload()
+  applied.value = ''
+  void load()
 }
 
-async function loadRoles(): Promise<void> {
+async function load(): Promise<void> {
+  loading.value = true
+  errorMessage.value = ''
   try {
-    roles.value = await listRoles()
-  } catch {
-    roles.value = []
+    const [userList, roleList] = await Promise.all([listUsers({ limit: PAGE_SIZE }), listRoles()])
+    users.value = userList
+    roles.value = roleList
+  } catch (error) {
+    errorMessage.value = error instanceof ApiError ? error.message : '加载用户失败'
+  } finally {
+    loading.value = false
   }
 }
 
@@ -200,7 +241,7 @@ async function loadRoles(): Promise<void> {
 const createVisible = ref(false)
 const creating = ref(false)
 const createFormRef = ref<FormInstance>()
-const createForm = reactive({ username: '', displayName: '', password: '', mobile: '', roles: [] as string[] })
+const createForm = reactive({ username: '', displayName: '', password: '', roleCodes: [] as string[] })
 
 const createRules: FormRules<typeof createForm> = {
   username: [
@@ -218,8 +259,7 @@ function openCreate(): void {
   createForm.username = ''
   createForm.displayName = ''
   createForm.password = ''
-  createForm.mobile = ''
-  createForm.roles = []
+  createForm.roleCodes = []
   createVisible.value = true
 }
 
@@ -232,13 +272,11 @@ async function submitCreate(): Promise<void> {
       username: createForm.username.trim(),
       displayName: createForm.displayName.trim(),
       password: createForm.password,
-      mobile: createForm.mobile.trim() || undefined,
-      roles: createForm.roles,
+      roleCodes: createForm.roleCodes,
     })
     ElMessage.success('用户已创建')
     createVisible.value = false
-    reload()
-    await loadRoles()
+    await load()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '创建用户失败')
   } finally {
@@ -246,46 +284,13 @@ async function submitCreate(): Promise<void> {
   }
 }
 
-/* ---- 编辑 ---- */
-const editVisible = ref(false)
-const editing = ref(false)
-const editTarget = ref<UserItem | null>(null)
-const editForm = reactive({ displayName: '', mobile: '', status: 'ACTIVE' as UserStatus })
-
-function openEdit(row: UserItem): void {
-  editTarget.value = row
-  editForm.displayName = row.displayName
-  editForm.mobile = row.mobile ?? ''
-  editForm.status = row.status
-  editVisible.value = true
-}
-
-async function submitEdit(): Promise<void> {
-  if (!editTarget.value) return
-  editing.value = true
-  try {
-    await patchUser(editTarget.value.id, {
-      displayName: editForm.displayName.trim(),
-      mobile: editForm.mobile.trim() || undefined,
-      status: editForm.status,
-    })
-    ElMessage.success('已保存')
-    editVisible.value = false
-    reload()
-  } catch (error) {
-    ElMessage.error(error instanceof ApiError ? error.message : '保存失败')
-  } finally {
-    editing.value = false
-  }
-}
-
 /* ---- 分配角色 ---- */
 const roleVisible = ref(false)
 const assigning = ref(false)
-const roleTarget = ref<UserItem | null>(null)
+const roleTarget = ref<UserView | null>(null)
 const selectedRoles = ref<string[]>([])
 
-function openRoles(row: UserItem): void {
+function openRoles(row: UserView): void {
   roleTarget.value = row
   selectedRoles.value = [...row.roles]
   roleVisible.value = true
@@ -295,10 +300,10 @@ async function submitRoles(): Promise<void> {
   if (!roleTarget.value) return
   assigning.value = true
   try {
-    await assignUserRoles(roleTarget.value.id, selectedRoles.value)
+    await replaceUserRoles(roleTarget.value.id, selectedRoles.value)
     ElMessage.success('角色已更新，用户需重新登录后生效')
     roleVisible.value = false
-    reload()
+    await load()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '分配角色失败')
   } finally {
@@ -307,29 +312,78 @@ async function submitRoles(): Promise<void> {
 }
 
 /* ---- 重置密码 ---- */
-async function onResetPassword(row: UserItem): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      `确认重置「${row.displayName}」的密码？系统会生成一次性临时密码并要求其下次登录修改。`,
-      '重置密码',
-      { confirmButtonText: '重置', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
+const resetVisible = ref(false)
+const resetting = ref(false)
+const resetInput = ref('')
+const resetTarget = ref<UserView | null>(null)
+
+function openResetPassword(row: UserView): void {
+  resetTarget.value = row
+  resetInput.value = ''
+  resetVisible.value = true
+}
+
+async function submitResetPassword(): Promise<void> {
+  if (!resetTarget.value) return
+  if (resetInput.value.length < 8) {
+    ElMessage.warning('新密码至少 8 位')
     return
   }
+  resetting.value = true
   try {
-    const result = await resetUserPassword(row.id)
-    await ElMessageBox.alert(`临时密码：${result.tempPassword}`, '请通过安全渠道转交，且仅显示一次', {
-      confirmButtonText: '我已记录',
-    })
+    await resetUserPassword(resetTarget.value.id, resetInput.value)
+    ElMessage.success('密码已重置，该用户下次登录需强制改密')
+    resetVisible.value = false
+    await load()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '重置密码失败')
+  } finally {
+    resetting.value = false
   }
 }
 
-onMounted(async () => {
-  await Promise.all([loadFirstPage(), loadRoles()])
-})
+/* ---- 启停用 ---- */
+const disableVisible = ref(false)
+const disabling = ref(false)
+const disableReason = ref('')
+const disableTarget = ref<UserView | null>(null)
+
+function openDisable(row: UserView): void {
+  disableTarget.value = row
+  disableReason.value = ''
+  disableVisible.value = true
+}
+
+async function submitDisable(): Promise<void> {
+  if (!disableTarget.value) return
+  if (disableReason.value.trim() === '') {
+    ElMessage.warning('请填写停用原因')
+    return
+  }
+  disabling.value = true
+  try {
+    await disableUser(disableTarget.value.id, disableReason.value.trim())
+    ElMessage.success('用户已停用')
+    disableVisible.value = false
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '停用失败')
+  } finally {
+    disabling.value = false
+  }
+}
+
+async function onEnable(row: UserView): Promise<void> {
+  try {
+    await enableUser(row.id)
+    ElMessage.success('用户已启用')
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '启用失败')
+  }
+}
+
+onMounted(load)
 </script>
 
 <style scoped>

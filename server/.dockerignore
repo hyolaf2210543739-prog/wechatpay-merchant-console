@@ -1,0 +1,36 @@
+# =============================================================================
+# Docker 构建上下文排除清单（server/ 目录版）
+#
+# 生效条件：仅当把**本目录**（server/）作为构建上下文时才生效，例如 CI 里单独构建：
+#   docker build -t wxmc-server:dev -f Dockerfile server/
+# 默认编排（deploy/docker-compose.yml）使用仓库根目录作为上下文，
+# 此时以**根目录**的 .dockerignore 为准。两处都保留，是为了两条路径都不会把
+# target/ 与密钥文件塞进上下文。
+#
+# 注意：server/Dockerfile 是按"仓库根上下文"写的（COPY server/...），
+# 若要把上下文改成 server/ 本身，需要把 Dockerfile 里的 server/ 前缀去掉。
+# =============================================================================
+
+# ---- Java 构建产物 ----
+**/target
+*.jar
+!**/src/main/**/target/
+
+# ---- 密钥类文件（绝对不允许进镜像层）----
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.cer
+.env
+.env.*
+secrets
+
+# ---- 编辑器 / 操作系统 ----
+**/.DS_Store
+**/.idea
+**/.vscode
+**/*.swp
+**/*.log

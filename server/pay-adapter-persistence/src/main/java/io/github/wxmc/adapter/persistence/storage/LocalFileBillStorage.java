@@ -63,6 +63,15 @@ public final class LocalFileBillStorage implements BillStorage {
         ensureDirectory(this.baseDir);
     }
 
+    /**
+     * 保存账单原文件。
+     *
+     * <p>{@code contentType} 在本地实现里不落盘：文件类型信息由 {@code reconcile_bill_file.content_type}
+     * 记录（数据库才是唯一事实来源），本地只负责字节。对象存储实现可以用它设置
+     * {@code Content-Type} 与 {@code Content-Disposition}。</p>
+     *
+     * @return 相对存储根目录的路径（POSIX 分隔符），直接写入 {@code reconcile_bill_file.storage_path}
+     */
     @Override
     public String store(String fileName, byte[] content, String contentType) {
         if (content == null) {

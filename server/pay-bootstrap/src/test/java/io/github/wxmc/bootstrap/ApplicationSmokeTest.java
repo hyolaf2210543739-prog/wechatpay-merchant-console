@@ -1,0 +1,255 @@
+package io.github.wxmc.bootstrap;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.wxmc.adapter.web.security.Rfc6238TotpVerifier;
+import java.time.Instant;
+import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+
+/**
+ * 端到端冒烟：真实 Spring 容器 + H2 + 内存基础设施，跑完"登录 → 强制 MFA → 建商户 → 查健康"。
+ *
+ * <p>这条测试守的是企划书 22.3 里的两条硬性验收：
+ * "一键部署在新机器 30 分钟内完成首笔支付"（部署后第一步就是登录进后台）
+ * 与 "管理员/财务强制 MFA"（未绑定 MFA 时业务接口必须被拦住）。</p>
+ *
+ * <p>它也是唯一能证明"六个模块装在一起真的能启动"的测试——单元测试各自绿，
+ * 但 Bean 装配错一个，线上就是起不来。</p>
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = {
+        "spring.profiles.active=dev",
+        "WXMC_JWT_SECRET=smoke-test-secret-0123456789-abcdefghijklmnop",
+        "WXMC_KEK_BASE64=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        "WXMC_ADMIN_INITIAL_PASSWORD=Smoke#Test2026!",
+        "WXMC_ADMIN_USERNAME=admin",
+        "wxmc.bootstrap.allow-insecure-start=false"
+    })
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class ApplicationSmokeTest {
+
+    /**
+     * 32 字节的<b>测试专用</b> KEK（Base64）。
+     *
+     * <p>它只用于本测试的内存 H2 环境，明文就是 {@code 0123456789abcdef...}——
+     * 一眼能看出不是生产密钥；仓库里不存在任何真实 KEK（附录 A 硬性检查项）。</p>
+     */
+    static final String TEST_KEK = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+    @Autowired
+    private TestRestTemplate rest;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    private final Rfc6238TotpVerifier totp = new Rfc6238TotpVerifier();
+
+    @Test
+    @Order(1)
+    @DisplayName("健康检查：容器启动、数据源可用、审计链初始有效")
+    void healthIsUp() throws Exception {
+        ResponseEntity<String> response = rest.getForEntity("/actuator/health", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).contains("\"status\":\"UP\"");
+    }
+
+    @Test
+    @Order(2)
+    @DisplayName("未登录访问业务接口 → 401")
+    void unauthenticatedIsRejected() {
+        ResponseEntity<String> response = rest.getForEntity("/api/v1/orders", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    @Order(3)
+    @DisplayName("登录 → 未绑定 MFA 的超级管理员被闸门拦住业务接口（强制 MFA 生效）")
+    void adminWithoutMfaIsGated() throws Exception {
+        String token = login("admin", "Smoke#Test2026!").get("accessToken").asText();
+        ResponseEntity<String> blocked = rest.exchange("/api/v1/merchants", HttpMethod.GET,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(blocked.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(blocked.getBody()).contains("10008");
+
+        // 认证类接口仍然放行，否则管理员永远无法完成绑定
+        ResponseEntity<String> allowed = rest.exchange("/api/v1/auth/me", HttpMethod.GET,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(allowed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(allowed.getBody()).contains("\"mfaBound\":false");
+    }
+
+    @Test
+    @Order(4)
+    @DisplayName("绑定 MFA → 再次登录需动态码 → 通过后业务接口可用")
+    void bindMfaThenLoginWithTotp() throws Exception {
+        String token = login("admin", "Smoke#Test2026!").get("accessToken").asText();
+
+        ResponseEntity<String> binding = rest.exchange("/api/v1/auth/mfa/bind", HttpMethod.POST,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(binding.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String secret = data(binding.getBody()).get("secretBase32").asText();
+        assertThat(secret).isNotBlank();
+        boundSecret = secret;
+
+        String code = totp.currentCode(secret, Instant.now());
+        ResponseEntity<String> confirm = rest.exchange("/api/v1/auth/mfa/bind/confirm", HttpMethod.POST,
+            new HttpEntity<>(Map.of("code", code), jsonHeaders(token)), String.class);
+        assertThat(confirm.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        JsonNode loginResult = login("admin", "Smoke#Test2026!");
+        assertThat(loginResult.get("requiresMfa").asBoolean()).isTrue();
+        String challenge = loginResult.get("challengeToken").asText();
+
+        // 动态码必须与绑定时的密钥匹配
+        String freshCode = totp.currentCode(secret, Instant.now());
+        ResponseEntity<String> verified = rest.exchange("/api/v1/auth/mfa/verify", HttpMethod.POST,
+            new HttpEntity<>(Map.of("challengeToken", challenge, "code", freshCode), jsonHeaders(null)),
+            String.class);
+        assertThat(verified.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String accessToken = data(verified.getBody()).get("accessToken").asText();
+
+        ResponseEntity<String> merchants = rest.exchange("/api/v1/merchants", HttpMethod.GET,
+            new HttpEntity<>(headers(accessToken)), String.class);
+        assertThat(merchants.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> health = rest.exchange("/api/v1/system/health", HttpMethod.GET,
+            new HttpEntity<>(headers(accessToken)), String.class);
+        assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(health.getBody()).contains("\"database\"");
+    }
+
+    @Test
+    @Order(5)
+    @DisplayName("建商户：新商户默认 PENDING、费率快照可回显；同 Idempotency-Key 重放不重复创建")
+    void createMerchantIsIdempotent() throws Exception {
+        String token = authenticatedToken();
+        Map<String, Object> body = Map.of(
+            "merchantNo", "1900000001",
+            "merchantName", "冒烟测试商户",
+            "merchantType", "NORMAL",
+            "feeRateBp", 60);
+
+        HttpHeaders headers = jsonHeaders(token);
+        headers.add("Idempotency-Key", "smoke-merchant-1");
+        ResponseEntity<String> first = rest.exchange("/api/v1/merchants", HttpMethod.POST,
+            new HttpEntity<>(body, headers), String.class);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getBody()).contains("\"status\":\"PENDING\"");
+
+        HttpHeaders replayHeaders = jsonHeaders(token);
+        replayHeaders.add("Idempotency-Key", "smoke-merchant-1");
+        ResponseEntity<String> replay = rest.exchange("/api/v1/merchants", HttpMethod.POST,
+            new HttpEntity<>(body, replayHeaders), String.class);
+        assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(replay.getBody()).isEqualTo(first.getBody());
+
+        // 唯一索引兜底：同商户号再建一次（不同幂等键）必须 400 而不是产生第二条
+        HttpHeaders duplicateHeaders = jsonHeaders(token);
+        duplicateHeaders.add("Idempotency-Key", "smoke-merchant-2");
+        ResponseEntity<String> duplicate = rest.exchange("/api/v1/merchants", HttpMethod.POST,
+            new HttpEntity<>(body, duplicateHeaders), String.class);
+        assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(duplicate.getBody()).contains("已存在");
+    }
+
+    @Test
+    @Order(6)
+    @DisplayName("回调网关：未知商户 401；已建档但未配证书 503（让渠道重试而非误判签名错）")
+    void callbackStatusSemantics() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<String> unknownMerchant = rest.exchange("/notify/wechat/999999", HttpMethod.POST,
+            new HttpEntity<>("{}", headers), String.class);
+        assertThat(unknownMerchant.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // 商户 1 由 @Order(5) 创建，此时尚未导入证书/密钥
+        ResponseEntity<String> noCert = rest.exchange("/notify/wechat/1", HttpMethod.POST,
+            new HttpEntity<>("{}", headers), String.class);
+        assertThat(noCert.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(noCert.getBody()).contains("FAIL");
+    }
+
+    @Test
+    @Order(7)
+    @DisplayName("审计链校验接口：空窗口校验通过")
+    void auditChainIsVerifiable() throws Exception {
+        String token = authenticatedToken();
+        ResponseEntity<String> response = rest.exchange(
+            "/api/v1/audit/verify?from=2026-01-01T00:00:00Z&to=2026-12-31T23:59:59Z", HttpMethod.GET,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).contains("\"valid\":true");
+    }
+
+    // ------------------------------------------------------------------
+    // 辅助方法
+    // ------------------------------------------------------------------
+
+    private JsonNode login(String username, String password) throws Exception {
+        ResponseEntity<String> response = rest.exchange("/api/v1/auth/login", HttpMethod.POST,
+            new HttpEntity<>(Map.of("username", username, "password", password), jsonHeaders(null)),
+            String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return data(response.getBody());
+    }
+
+    /** 每次请求都重新完成"密码 + 动态码"流程，避免测试之间共享可变状态。 */
+    private String authenticatedToken() throws Exception {
+        JsonNode first = login("admin", "Smoke#Test2026!");
+        if (!first.get("requiresMfa").asBoolean()) {
+            return first.get("accessToken").asText();
+        }
+        String secret = currentMfaSecret();
+        String code = totp.currentCode(secret, Instant.now());
+        ResponseEntity<String> verified = rest.exchange("/api/v1/auth/mfa/verify", HttpMethod.POST,
+            new HttpEntity<>(Map.of("challengeToken", first.get("challengeToken").asText(), "code", code),
+                jsonHeaders(null)), String.class);
+        assertThat(verified.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return data(verified.getBody()).get("accessToken").asText();
+    }
+
+    /** 测试类内共享：绑定后动态码密钥（JUnit 每个用例新实例，故用静态）。 */
+    private static String boundSecret;
+
+    private String currentMfaSecret() throws Exception {
+        if (boundSecret == null) {
+            throw new IllegalStateException("MFA 尚未绑定：依赖 @Order(4) 先完成绑定流程");
+        }
+        return boundSecret;
+    }
+
+    private JsonNode data(String body) throws Exception {
+        return objectMapper.readTree(body).get("data");
+    }
+
+    private HttpHeaders headers(String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        return headers;
+    }
+
+    private HttpHeaders jsonHeaders(String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (token != null) {
+            headers.setBearerAuth(token);
+        }
+        return headers;
+    }
+}

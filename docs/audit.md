@@ -31,7 +31,7 @@
 |---|---|---|---|
 | 1 | **02:00 下载 T-1 三类账单** | `ScheduledJobs.reconcileDaily`（cron `0 0 2 * * *`）→ `ReconcileApplicationService.runDaily` → `PayChannel.downloadBill` | `BillType`：`TRADE`(`/v3/bill/tradebill`)、`REFUND`(`/v3/bill/refundbill`)、`FUND`(`/v3/bill/fundflowbill`) |
 | 2 | **完整性校验**：文件末尾汇总行 ↔ 解析结果 | `ReconcileEngine.verifyBillCompleteness` | 不一致 → 批次 `FAILED` + 抛 `50003 BILL_SUMMARY_MISMATCH`，**不生成差异工单** |
-| 3 | **原文件留存** + SHA256 | `reconcile_batch.file_hash`、`reconcile_bill_file`（`sha256`/`storage_path`/`size_bytes`）、`BillStorage.store` | ⚠️ `BillStorage` 端口**尚无实现**（设计中读 `wxmc.storage.bill-dir`） |
+| 3 | **原文件留存** + SHA256 | `reconcile_batch.file_hash`、`reconcile_bill_file`（`sha256`/`storage_path`/`size_bytes`）、`LocalFileBillStorage` | ✅ 落在 `wxmc.bill.dir`（默认 `./data/bills`），**目录必须挂持久卷** |
 | 4 | **解析入 staging 表**，不做业务判断 | `reconcile_staging`（`line_no`/`out_trade_no`/`amount`/`refund_amount`/`trade_state`…） | 原文件行号保留，便于事后定位 |
 | 5 | **三方比对** | `ReconcileEngine.comparePayments` / `compareRefunds` | 渠道账单 ↔ 本地单，按 `out_trade_no` / `out_refund_no` **升序流式归并** |
 | 6 | **差异分类写入 `reconcile_detail`** | `ReconcileApplicationService.compare`（每 1000 条批量写，`DIFF_BATCH_SIZE = 1000`） | 差异码 D01~D07，`asset_loss_risk` 标记 |
@@ -267,7 +267,7 @@ for (row : orders.aggregateByMerchant(dayStart, dayEnd, merchantIds)) {
 | 手续费单独字段存储，不事后推算 | `payment_order.fee_amount` + `fee_rate_bp` 快照 | ✅ |
 | 每笔订单存微信 `transaction_id` | `payment_order.transaction_id`（唯一索引） | ✅ |
 | 存微信响应原始报文（密文 + 解密后） | 回调：`notify_log` 双份 ✅；**主动查单/下单的响应原文未落库** ⬜ | ⚠️ 部分 |
-| 对账单原文件留存 + SHA256 | `reconcile_bill_file` + `reconcile_batch.file_hash` | ⚠️ `BillStorage` 无实现 |
+| 对账单原文件留存 + SHA256 | `reconcile_bill_file` + `reconcile_batch.file_hash` + `LocalFileBillStorage` | ✅ |
 | 修正一律走冲正/补录，不改原记录 | `ReconcileDiffAction` 无"改金额"动作；D01 补录新单 + `order_state_log` | ✅ |
 | 报表口径唯一实现，有单元测试覆盖 | `ReportMetrics` + `ReportMetricsTest` | ✅ |
 | 每日对账差异数纳入监控大盘，非零即告警 | `openDiffs` 出现在 `/system/health` 与看板告警区；Prometheus 指标**未定义** | ⚠️ 部分 |
@@ -280,7 +280,7 @@ for (row : orders.aggregateByMerchant(dayStart, dayEnd, merchantIds)) {
 2. **无"本地汇总 = 账单汇总"这一层校验**：企划书 13.2 第 5 步要求"差额 > 0.01 元即告警"，
    代码只做"文件汇总 ↔ 解析结果"校验（防截断），没有"本地当日总交易额 ↔ 账单汇总交易额"的比对。
 3. **报表口径与聚合实现存在偏差**（第 7.1 节），可能算出退款率 > 100%。
-4. **`BillStorage` / `EventQueue` / `LiveMetricsCache` 无实现**：账单原文件留存、回调异步处理、今日指标都跑不起来。
+4. **`platform_cert` 表未被读写**：平台证书只有内存缓存，重启后需重新拉取（不影响对账正确性，但影响重启后第一波回调延迟）。
 5. **实时核对无退避**：固定 60 秒重复查同一批悬挂订单。
 6. **差异自动处置未启用**：`DiffCode.autoFixable` 只是展示字段。
 7. **批次归档 / 未处理差异次日升级告警 / 差异工单通知**未实现。

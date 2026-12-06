@@ -41,9 +41,9 @@
 
       <div class="chain">
         <template v-for="(log, index) in chainPreview" :key="log.id">
-          <div class="chain__node" :class="{ 'chain__node--broken': brokenNodeIds.has(log.id) }">
+          <div class="chain__node" :class="{ 'chain__node--broken': brokenNodeIds.has(String(log.id)) }">
             <div class="chain__hash mono">{{ log.hash.slice(0, 8) }}</div>
-            <div class="chain__meta">{{ log.actionLabel }}</div>
+            <div class="chain__meta">{{ actionLabel(log.action) }}</div>
             <div class="chain__time">{{ formatDateTimeShort(log.createdAt) }}</div>
           </div>
           <div v-if="index < chainPreview.length - 1" class="chain__link">
@@ -64,7 +64,14 @@
           <el-input v-model="filters.actorId" placeholder="如 U0001" clearable style="width: 150px" />
         </el-form-item>
         <el-form-item label="动作">
-          <el-input v-model="filters.action" placeholder="如 REFUND_APPROVE" clearable style="width: 190px" />
+          <el-select v-model="filters.action" placeholder="全部动作" clearable filterable style="width: 200px">
+            <el-option
+              v-for="item in auditActions"
+              :key="item.code"
+              :label="item.label"
+              :value="item.code"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="资源类型">
           <el-select v-model="filters.resourceType" placeholder="全部" clearable style="width: 160px">
@@ -111,11 +118,11 @@
           <span class="text-secondary text-nowrap">{{ formatDateTime(row.createdAt) }}</span>
         </template>
         <template #cell-actor="{ row }">
-          <span>{{ row.actorName }}</span>
+          <span class="mono">{{ row.actorId }}</span>
           <el-tag size="small" effect="plain" type="info" style="margin-left: 4px">{{ row.actorType }}</el-tag>
         </template>
         <template #cell-action="{ row }">
-          <span>{{ row.actionLabel }}</span>
+          <span>{{ actionLabel(row.action) }}</span>
           <code class="action-code">{{ row.action }}</code>
         </template>
         <template #cell-resource="{ row }">
@@ -126,6 +133,9 @@
           <el-tooltip :content="row.traceId" placement="top">
             <span class="mono text-secondary">{{ row.traceId.slice(0, 10) }}…</span>
           </el-tooltip>
+        </template>
+        <template #cell-result="{ row }">
+          <StatusTag kind="auditResult" :status="row.result" />
         </template>
         <template #cell-hash="{ row }">
           <el-tooltip :content="`hash: ${row.hash}\nprevHash: ${row.prevHash}`" placement="top">
@@ -142,11 +152,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
+import StatusTag from '@/components/StatusTag.vue'
 import VirtualTable from '@/components/VirtualTable.vue'
 import { useCursorPagination } from '@/composables/useCursorPagination'
-import { listAuditLogs, verifyAuditChain } from '@/api/audit'
+import { listAuditActions, listAuditLogs, verifyAuditChain } from '@/api/audit'
 import { ApiError } from '@/api/http'
-import type { AuditListQuery, AuditLogItem, AuditVerifyResult } from '@/api/types'
+import type { AuditListQuery, AuditView, ChainView } from '@/api/types'
+import type { CodeLabel } from '@/api/types'
 import type { VirtualColumn } from '@/types/table'
 import { dateRangeToIso, daysAgoString, formatDateTime, formatDateTimeShort, todayString } from '@/utils/datetime'
 import { formatCount } from '@/utils/format'
@@ -155,9 +167,10 @@ const VIRTUAL_THRESHOLD = 200
 
 const columns: VirtualColumn[] = [
   { key: 'createdAt', title: '时间', width: 168 },
-  { key: 'actor', title: '操作人', width: 170 },
+  { key: 'actor', title: '操作人', width: 180 },
   { key: 'action', title: '动作', minWidth: 220 },
   { key: 'resource', title: '资源', minWidth: 210 },
+  { key: 'result', title: '结果', width: 90 },
   { key: 'traceId', title: 'trace_id', width: 130, mono: true },
   { key: 'hash', title: 'hash', width: 130, mono: true },
 ]
@@ -169,7 +182,24 @@ const filters = reactive({
   dateRange: null as [string, string] | null,
 })
 
-const resourceTypes = ['ORDER', 'REFUND', 'MERCHANT', 'CERT', 'SESSION', 'ROLE', 'USER', 'RECONCILE_DIFF']
+/** 动作字典来自 /audit/actions，避免前后端文案漂移 */
+const auditActions = ref<CodeLabel[]>([])
+const resourceTypes = ref<string[]>([])
+
+function actionLabel(code: string): string {
+  return auditActions.value.find((item) => item.code === code)?.label ?? code
+}
+
+async function loadDictionaries(): Promise<void> {
+  try {
+    auditActions.value = await listAuditActions()
+    resourceTypes.value = Array.from(
+      new Set((await listAuditLogs({ limit: 100 })).items.map((log) => log.resourceType)),
+    ).sort()
+  } catch {
+    auditActions.value = []
+  }
+}
 
 function buildQuery(): AuditListQuery {
   const range = dateRangeToIso(filters.dateRange)
@@ -183,10 +213,10 @@ function buildQuery(): AuditListQuery {
 }
 
 const { items: rows, loading, hasMore, count, errorMessage, loadFirstPage, loadMore } =
-  useCursorPagination<AuditLogItem>((cursor, limit) => listAuditLogs({ ...buildQuery(), cursor, limit }))
+  useCursorPagination<AuditView>((cursor, limit) => listAuditLogs({ ...buildQuery(), cursor, limit }))
 
-function auditRowKey(row: AuditLogItem): string {
-  return row.id
+function auditRowKey(row: AuditView): string {
+  return String(row.id)
 }
 
 function reload(): void {
@@ -204,7 +234,7 @@ function reset(): void {
 
 /* ---- 校验 ---- */
 const verifying = ref(false)
-const verifyResult = ref<AuditVerifyResult | null>(null)
+const verifyResult = ref<ChainView | null>(null)
 
 const chainPreview = computed(() => rows.value.slice(0, 8))
 
@@ -213,16 +243,20 @@ const brokenNodeIds = computed(() => {
   if (!result || result.valid || result.brokenIndex === null) return new Set<string>()
   const ids = new Set<string>()
   const inRange = rows.value[result.brokenIndex]
-  if (inRange) ids.add(inRange.id)
+  if (inRange) ids.add(String(inRange.id))
   return ids
 })
 
 async function onVerify(): Promise<void> {
   verifying.value = true
   try {
-    const from = filters.dateRange ? filters.dateRange[0] : daysAgoString(30)
-    const to = filters.dateRange ? filters.dateRange[1] : todayString()
-    verifyResult.value = await verifyAuditChain(from, to)
+    // 后端 /audit/verify 要求 ISO-8601 Instant，日期区间要先按上海时区转成瞬时点
+    const range = dateRangeToIso(filters.dateRange ?? [daysAgoString(30), todayString()])
+    if (!range.from || !range.to) {
+      ElMessage.warning('请选择校验时间区间')
+      return
+    }
+    verifyResult.value = await verifyAuditChain(range.from, range.to)
     if (verifyResult.value.valid) {
       ElMessage.success(`哈希链校验通过，共 ${verifyResult.value.checkedCount} 条`)
     } else {
@@ -235,7 +269,9 @@ async function onVerify(): Promise<void> {
   }
 }
 
-onMounted(loadFirstPage)
+onMounted(async () => {
+  await Promise.all([loadFirstPage(), loadDictionaries()])
+})
 </script>
 
 <style scoped>

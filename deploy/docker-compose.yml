@@ -61,6 +61,9 @@ services:
   mysql:
     <<: *default-hardened
     image: mysql:8.4.3
+    # 固定容器名：运维命令（docker logs wxmc-server）与 scripts/*.sh 都依赖它。
+    # 代价是该项目不能用 --scale 扩副本；单机 4C8G 档本来也不做水平扩展（企划书 12.3）。
+    container_name: wxmc-mysql
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
@@ -86,7 +89,8 @@ services:
       - --skip-name-resolve
     environment:
       TZ: UTC
-      # 密码只从 .env 注入；compose 的 ${VAR:?} 语法保证缺失时直接报错而不是起一个空密码库
+      # 密码只从 .env 注入；下面用的 `变量:?报错信息` 语法保证缺失时**直接报错**，
+      # 而不是悄悄起一个空密码的库
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 必填，见 deploy/.env.example}
       MYSQL_DATABASE: ${WXMC_DB_NAME:-wxmc}
       # 应用账号由镜像创建（密码只存在于 .env，绝不写进 SQL 文件）；
@@ -134,6 +138,7 @@ services:
   redis:
     <<: *default-hardened
     image: redis:7.4.1-alpine
+    container_name: wxmc-redis
     # 密码走环境变量再拼进命令行：避免出现在 docker inspect 的 Config.Cmd 里
     command:
       - sh
@@ -181,6 +186,7 @@ services:
       args:
         JAVA_VERSION: ${WXMC_JAVA_VERSION:-17}
     image: wxmc-server:${WXMC_VERSION:-0.1.0}
+    container_name: wxmc-server
     depends_on:
       mysql:
         condition: service_healthy
@@ -210,10 +216,16 @@ services:
       WXMC_REDIS_ENABLED: ${WXMC_REDIS_ENABLED:-true}
       # ---- 安全：密钥只从 .env 注入，镜像里没有任何凭据（企划书 11.3 / 11.11）----
       WXMC_JWT_SECRET: ${WXMC_JWT_SECRET:?WXMC_JWT_SECRET 必填，用 bash scripts/gen-keys.sh 生成}
-      WXMC_KEK_ID: ${WXMC_KEK_ID:-v1}
+      # KEK 由 EnvelopeCipher 直接读环境变量（不进 Spring 配置）：
+      #   WXMC_KEK_BASE64  —— 当前 KEK（Base64 的 32 字节，必填）
+      #   WXMC_KEK_VERSION —— 当前版本号，默认 1
+      #   WXMC_KEK_ID_<n>  —— 轮换期保留的旧 KEK。这里用 ${WXMC_KEK_ID_1:-} 显式透传，
+      #                       再加一个变量就得在这行后面补一行（有意为之：轮换是有审计的动作）
       WXMC_KEK_BASE64: ${WXMC_KEK_BASE64:?WXMC_KEK_BASE64 必填，用 bash scripts/gen-keys.sh 生成}
-      WXMC_PREVIOUS_KEK_ID: ${WXMC_PREVIOUS_KEK_ID:-}
-      WXMC_PREVIOUS_KEK_BASE64: ${WXMC_PREVIOUS_KEK_BASE64:-}
+      WXMC_KEK_VERSION: ${WXMC_KEK_VERSION:-1}
+      WXMC_KEK_ID_1: ${WXMC_KEK_ID_1:-}
+      # nginx 是唯一入口且覆写了 X-Forwarded-For，因此可以信任它（拿真实 IP 做限流/审计）
+      WXMC_TRUST_FORWARDED_HEADERS: "true"
       # 同源部署留空即可（不注册任何跨域来源是最安全的默认值）
       WXMC_ALLOWED_ORIGINS: ${WXMC_ALLOWED_ORIGINS:-}
       WXMC_ADMIN_USERNAME: ${WXMC_ADMIN_USERNAME:-admin}
@@ -221,6 +233,12 @@ services:
       WXMC_BOOTSTRAP_ALLOW_INSECURE_START: "false"
       # ---- 微信支付 ----
       WXMC_WECHAT_API_BASE: ${WXMC_WECHAT_API_BASE:-https://api.mch.weixin.qq.com}
+      WXMC_WECHAT_TOKEN_BASE: ${WXMC_WECHAT_TOKEN_BASE:-https://api.weixin.qq.com}
+      WXMC_WECHAT_UA: ${WXMC_WECHAT_UA:-wxmc-wechat-adapter/0.1.0}
+      # 小程序 appid:secret 只作为本地联调兜底；生产走商户后台录入 + 信封加密入库。
+      # 默认空 ⇒ 不会把 AppSecret 塞进容器环境（docker inspect 就能看到的那些变量越少越好）。
+      WXMC_MP_APP_SECRETS: ${WXMC_MP_APP_SECRETS:-}
+      WXMC_MP_SUBSCRIBE_TEMPLATES: ${WXMC_MP_SUBSCRIBE_TEMPLATES:-}
       WXMC_NOTIFY_URL_TEMPLATE: https://${WXMC_NOTIFY_DOMAIN:?WXMC_NOTIFY_DOMAIN 必填}/notify/wechat/{merchantId}
       WXMC_PLATFORM_CERT_CRON: ${WXMC_PLATFORM_CERT_CRON:-0 0 4 * * *}
       # ---- 定时任务（对账/报表/审计链校验/证书到期提醒）----
@@ -271,6 +289,7 @@ services:
   # ---------------------------------------------------------------------------
   db-grants:
     image: mysql:8.4.3
+    container_name: wxmc-db-grants
     depends_on:
       wxmc-server:
         condition: service_healthy
@@ -289,11 +308,13 @@ services:
       WXMC_DB_BACKUP_USER: ${WXMC_DB_BACKUP_USER:-wxmc_backup}
       WXMC_DB_BACKUP_PASSWORD: ${WXMC_DB_BACKUP_PASSWORD:?WXMC_DB_BACKUP_PASSWORD 必填（备份账号口令）}
     # 逻辑写在独立脚本里（而不是塞进 command 字符串）：可 bash -n 校验、可单独演练
-    command: ["/grants/apply-grants.sh"]
+    command: ["sh", "/grants/apply-grants.sh"]
     volumes:
       - ./mysql/grants:/grants:ro
     networks:
       - wxmc-back
+    mem_limit: 128m
+    cpus: 0.3
     cap_drop:
       - ALL
 
@@ -307,6 +328,7 @@ services:
       context: ..
       dockerfile: web/Dockerfile
     image: wxmc-web:${WXMC_VERSION:-0.1.0}
+    container_name: wxmc-web
     depends_on:
       wxmc-server:
         condition: service_healthy
@@ -360,6 +382,7 @@ services:
     <<: *default-hardened
     profiles: ["monitoring"]
     image: prom/prometheus:v2.55.1
+    container_name: wxmc-prometheus
     depends_on:
       wxmc-server:
         condition: service_healthy
@@ -375,6 +398,12 @@ services:
       - wxmc-prometheus:/prometheus
     expose:
       - "9090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     read_only: true
     user: "65534:65534"
     mem_limit: 512m
@@ -390,6 +419,7 @@ services:
     <<: *default-hardened
     profiles: ["monitoring"]
     image: grafana/grafana:11.3.0
+    container_name: wxmc-grafana
     depends_on:
       - prometheus
     environment:
@@ -411,6 +441,12 @@ services:
     ports:
       # 只绑回环：看板不给公网，需要时用 ssh -L 隧道
       - "127.0.0.1:${WXMC_GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     read_only: true
     user: "472:472"
     mem_limit: 384m
@@ -438,6 +474,13 @@ networks:
 # -----------------------------------------------------------------------------
 # 命名卷：全部显式命名（name:），不用默认的 <project>_<key> 前缀，
 # 这样 scripts/backup.sh 里写卷名不会因为 compose project 名变化而失效。
+#
+# ⚠️ 非 root 容器 + 命名卷为什么能写：Docker 创建**空**命名卷时会用镜像里对应路径的
+#    属主/权限初始化它。所以 /data(999)、/var/lib/mysql(999)、/app/logs(10001)、
+#    /prometheus(65534)、/var/lib/grafana(472) 这些目录在首次挂载后属主是对的。
+#    一旦你把它改成 bind mount（-v ./data:/app/data），就必须自己
+#    `sudo chown -R 10001:10001 ./data`，否则会出现"容器起来了但写日志失败"的怪现象。
+#    另外：卷一旦存在就不会重新初始化 —— 想重置属主只能删卷（数据会丢）。
 # -----------------------------------------------------------------------------
 volumes:
   wxmc-mysql-data:

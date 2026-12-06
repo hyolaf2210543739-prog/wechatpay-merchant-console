@@ -1,29 +1,36 @@
 /**
- * Mock 数据库：用固定种子生成可复现的中文假数据。
+ * Mock 数据库：固定种子生成可复现的中文假数据。
  *
- * 订单/退款/对账/报表**共用同一份订单集合**，所以看板上的交易额、
- * 日报名细、对账批次总额彼此对得上（演示"可核对性"）。
+ * 设计原则（保持既有设计）：
+ * 订单 / 退款 / 对账差异 / 看板 / 报表**共用同一份订单集合**，
+ * 所以看板交易额、日报净入账、对账批次总额彼此能对上；报表口径
+ * （净入账 = 实收 − 手续费、实收 = 交易 − 退款）在聚合时只有一处实现。
+ *
+ * 字段名严格对齐后端 record（OrderView / RefundView / MerchantView / …）。
  */
 import type {
-  AuditLogItem,
+  AuditView,
+  BatchStatus,
+  BatchView,
   BillType,
   CertStatus,
-  CurrentUser,
+  CertView,
   DiffCode,
-  DiffStatusCode,
-  Merchant,
-  MerchantCert,
+  DiffStatus,
+  MerchantStatus,
   MerchantType,
-  OrderStateLog,
+  OrderEvent,
+  OrderSource,
+  OrderStateLogView,
   OrderStatus,
   PayMethod,
-  PermissionItem,
-  PlatformCert,
-  ReconcileBatch,
-  ReconcileDiff,
+  PermissionView,
+  PlatformCertView,
+  ReconcileDiffView,
   RefundStatus,
-  StateSource,
-  UserItem,
+  RefundView,
+  RoleView,
+  UserView,
 } from '../types'
 
 /* ------------------------------------------------------------------ */
@@ -69,259 +76,6 @@ export function fakeHash(input: string): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`.repeat(2).slice(0, 32)
 }
 
-/* ------------------------------------------------------------------ */
-/* 基础字典                                                            */
-/* ------------------------------------------------------------------ */
-
-const MERCHANT_SEEDS: Array<{
-  name: string
-  type: MerchantType
-  feeRateBp: number
-  contact: string
-  stores: string[]
-  status: Merchant['status']
-}> = [
-  { name: '望京小腰餐饮管理有限公司', type: 'SUB', feeRateBp: 60, contact: '王磊', stores: ['望京SOHO店', '中关村店'], status: 'ENABLED' },
-  { name: '老王炭火烧烤（连锁）', type: 'SUB', feeRateBp: 60, contact: '王建国', stores: ['三里屯店'], status: 'ENABLED' },
-  { name: '鲜果时光生鲜超市', type: 'DIRECT', feeRateBp: 38, contact: '李婷', stores: ['五道口店', '回龙观店'], status: 'ENABLED' },
-  { name: '星火咖啡（中国）有限公司', type: 'SERVICE_PROVIDER', feeRateBp: 35, contact: '陈晓', stores: ['国贸店', '金融街店'], status: 'ENABLED' },
-  { name: '康体健身工作室', type: 'SUB', feeRateBp: 55, contact: '赵敏', stores: ['朝阳门店'], status: 'ENABLED' },
-  { name: '优品便利连锁', type: 'DIRECT', feeRateBp: 45, contact: '孙浩', stores: ['西二旗店'], status: 'DISABLED' },
-  { name: '花young花艺工作室', type: 'SUB', feeRateBp: 60, contact: '周琳', stores: ['建外SOHO店'], status: 'ENABLED' },
-  { name: '轻食沙拉吧', type: 'SUB', feeRateBp: 60, contact: '吴凡', stores: ['亦庄店'], status: 'PENDING' },
-]
-
-const DESCRIPTIONS = [
-  '堂食消费',
-  '外卖订单',
-  '会员储值',
-  '套餐购买',
-  '门店自提',
-  '月卡续费',
-  '生鲜配送',
-  '咖啡饮品',
-]
-
-const PAY_METHODS: PayMethod[] = ['JSAPI', 'NATIVE', 'H5', 'APP', 'MINI_PROGRAM']
-
-const OPERATORS = ['admin', 'finance01', 'operator02', 'auditor03', 'system']
-
-/* ------------------------------------------------------------------ */
-/* 实体                                                                */
-/* ------------------------------------------------------------------ */
-
-export interface MerchantRecord extends Merchant {
-  parentMerchantId: string | null
-  contactName: string | null
-  createdAt: string
-  todayAmountCents: number
-  monthAmountCents: number
-  stores: Array<{ id: string; name: string }>
-}
-
-export interface OrderRecord {
-  outTradeNo: string
-  transactionId: string | null
-  merchantId: string
-  merchantName: string
-  storeId: string | null
-  storeName: string | null
-  status: OrderStatus
-  payMethod: PayMethod
-  description: string
-  totalCents: number
-  paidCents: number
-  refundedCents: number
-  feeCents: number
-  payerOpenId: string | null
-  createdAt: string
-  paidAt: string | null
-  expireAt: string | null
-  closedReason: string | null
-  prepayId: string | null
-  dataSource: StateSource[]
-  reconcileStatus: 'MATCHED' | 'DIFF' | 'PENDING' | 'NOT_RECONCILED'
-  reconcileBatchId: string | null
-  stateLogs: OrderStateLog[]
-  channelRawPayload: string | null
-}
-
-export interface RefundRecord {
-  outRefundNo: string
-  outTradeNo: string
-  merchantId: string
-  merchantName: string
-  status: RefundStatus
-  amountCents: number
-  reason: string
-  requiresApproval: boolean
-  createdBy: string
-  approvedBy: string | null
-  createdAt: string
-  finishedAt: string | null
-}
-
-export interface CertRecord extends MerchantCert {
-  merchantId: string
-}
-
-export interface BatchRecord extends ReconcileBatch {
-  matchedCount: number
-  matchedAmountCents: number
-  diffCount: number
-  assetLossRiskCount: number
-  finishedAt: string | null
-}
-
-export interface DiffRecord extends ReconcileDiff {
-  batchId: string
-}
-
-export interface MockDb {
-  merchants: MerchantRecord[]
-  orders: OrderRecord[]
-  refunds: RefundRecord[]
-  certs: CertRecord[]
-  platformCerts: PlatformCert[]
-  batches: BatchRecord[]
-  diffs: DiffRecord[]
-  users: UserItem[]
-  permissions: PermissionItem[]
-  roles: Array<{
-    code: string
-    name: string
-    description: string
-    permissions: string[]
-    dataScope: CurrentUser['dataScope']
-    builtin: boolean
-  }>
-  auditLogs: AuditLogItem[]
-}
-
-/* ------------------------------------------------------------------ */
-/* 权限点字典                                                          */
-/* ------------------------------------------------------------------ */
-
-export const PERMISSION_CATALOG: PermissionItem[] = [
-  { code: 'dashboard:view', name: '查看仪表盘', group: '数据看板' },
-  { code: 'merchant:view', name: '查看商户', group: '商户管理' },
-  { code: 'merchant:create', name: '新增商户', group: '商户管理' },
-  { code: 'merchant:update', name: '修改商户费率/联系人', group: '商户管理' },
-  { code: 'merchant:enable', name: '启用商户', group: '商户管理' },
-  { code: 'merchant:disable', name: '停用商户', group: '商户管理' },
-  { code: 'merchant:subappid', name: '绑定子商户 AppID', group: '商户管理' },
-  { code: 'merchant:cert:view', name: '查看商户证书', group: '商户管理' },
-  { code: 'merchant:cert:manage', name: '上传/轮换/吊销证书', group: '商户管理' },
-  { code: 'order:view', name: '查看订单', group: '订单中心' },
-  { code: 'order:create', name: '创建订单', group: '订单中心' },
-  { code: 'order:close', name: '关闭订单', group: '订单中心' },
-  { code: 'order:query', name: '主动查单', group: '订单中心' },
-  { code: 'order:export', name: '导出订单', group: '订单中心' },
-  { code: 'refund:view', name: '查看退款', group: '退款管理' },
-  { code: 'refund:create', name: '发起退款', group: '退款管理' },
-  { code: 'refund:approve', name: '退款复核', group: '退款管理' },
-  { code: 'refund:query', name: '查询退款', group: '退款管理' },
-  { code: 'reconcile:view', name: '查看对账', group: '对账中心' },
-  { code: 'reconcile:run', name: '触发对账', group: '对账中心' },
-  { code: 'reconcile:handle', name: '处理差异', group: '对账中心' },
-  { code: 'reconcile:report', name: '下载对账报告', group: '对账中心' },
-  { code: 'report:view', name: '查看报表', group: '报表' },
-  { code: 'report:export', name: '导出报表', group: '报表' },
-  { code: 'user:view', name: '查看用户', group: '用户与角色' },
-  { code: 'user:create', name: '新增用户', group: '用户与角色' },
-  { code: 'user:update', name: '修改用户', group: '用户与角色' },
-  { code: 'user:reset-password', name: '重置用户密码', group: '用户与角色' },
-  { code: 'user:assign-role', name: '分配用户角色', group: '用户与角色' },
-  { code: 'role:view', name: '查看角色', group: '用户与角色' },
-  { code: 'role:create', name: '新增角色', group: '用户与角色' },
-  { code: 'role:update', name: '修改角色权限', group: '用户与角色' },
-  { code: 'audit:view', name: '查看审计日志', group: '审计' },
-  { code: 'audit:verify', name: '校验审计哈希链', group: '审计' },
-  { code: 'system:view', name: '查看系统状态', group: '系统' },
-]
-
-const ALL_PERMISSIONS = PERMISSION_CATALOG.map((item) => item.code)
-
-export const ROLE_DEFINITIONS: MockDb['roles'] = [
-  {
-    code: 'SUPER_ADMIN',
-    name: '超级管理员',
-    description: '拥有全部权限，可管理用户与系统配置',
-    permissions: ALL_PERMISSIONS,
-    dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
-    builtin: true,
-  },
-  {
-    code: 'FINANCE',
-    name: '财务',
-    description: '看板、报表、退款复核、对账处理',
-    permissions: [
-      'dashboard:view',
-      'merchant:view',
-      'order:view',
-      'order:export',
-      'refund:view',
-      'refund:create',
-      'refund:approve',
-      'refund:query',
-      'reconcile:view',
-      'reconcile:run',
-      'reconcile:handle',
-      'reconcile:report',
-      'report:view',
-      'report:export',
-    ],
-    dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
-    builtin: true,
-  },
-  {
-    code: 'OPERATOR',
-    name: '运营',
-    description: '日常订单与商户维护，不能复核退款',
-    permissions: [
-      'dashboard:view',
-      'merchant:view',
-      'merchant:update',
-      'merchant:enable',
-      'merchant:disable',
-      'merchant:subappid',
-      'merchant:cert:view',
-      'order:view',
-      'order:create',
-      'order:close',
-      'order:query',
-      'refund:view',
-      'refund:create',
-      'refund:query',
-      'report:view',
-    ],
-    dataScope: { type: 'MERCHANT', merchantIds: ['M0001', 'M0002'], storeIds: [] },
-    builtin: false,
-  },
-  {
-    code: 'AUDITOR',
-    name: '审计',
-    description: '只读，可校验审计哈希链',
-    permissions: [
-      'dashboard:view',
-      'merchant:view',
-      'order:view',
-      'refund:view',
-      'reconcile:view',
-      'report:view',
-      'audit:view',
-      'audit:verify',
-      'system:view',
-    ],
-    dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
-    builtin: false,
-  },
-]
-
-/* ------------------------------------------------------------------ */
-/* 生成                                                                */
-/* ------------------------------------------------------------------ */
-
 function isoDaysAgo(days: number, hour: number, minute: number, second = 0): string {
   const now = new Date()
   const d = new Date(
@@ -330,35 +84,226 @@ function isoDaysAgo(days: number, hour: number, minute: number, second = 0): str
   return d.toISOString()
 }
 
+/* ------------------------------------------------------------------ */
+/* 权限点与角色（逐字对齐 V2__seed_rbac.sql）                          */
+/* ------------------------------------------------------------------ */
+
+export const PERMISSION_CATALOG: PermissionView[] = [
+  { code: 'order:read', label: '订单查看' },
+  { code: 'order:fix', label: '订单人工处置' },
+  { code: 'refund:create', label: '发起退款' },
+  { code: 'refund:approve', label: '退款复核' },
+  { code: 'merchant:read', label: '商户查看' },
+  { code: 'merchant:manage', label: '商户维护' },
+  { code: 'cert:manage', label: '证书管理' },
+  { code: 'reconcile:read', label: '对账查看' },
+  { code: 'reconcile:handle', label: '对账差异处理' },
+  { code: 'report:read', label: '报表查看' },
+  { code: 'data:export', label: '数据导出' },
+  { code: 'user:manage', label: '用户管理' },
+  { code: 'role:manage', label: '角色与权限管理' },
+  { code: 'audit:read', label: '审计日志查看' },
+  { code: 'config:manage', label: '系统配置' },
+]
+
+const ALL_PERMISSIONS = PERMISSION_CATALOG.map((item) => item.code)
+
+export const ROLE_DEFINITIONS: RoleView[] = [
+  {
+    code: 'SUPER_ADMIN',
+    name: '超级管理员',
+    description: '全部功能权限，数据范围全公司',
+    permissions: ALL_PERMISSIONS,
+    dataScopeType: 'ALL',
+  },
+  {
+    code: 'FINANCE',
+    name: '财务',
+    description: '退款发起与复核、对账差异处理；数据范围需显式授权',
+    permissions: [
+      'order:read',
+      'refund:create',
+      'refund:approve',
+      'merchant:read',
+      'reconcile:read',
+      'reconcile:handle',
+      'report:read',
+      'data:export',
+      'audit:read',
+    ],
+    dataScopeType: 'MERCHANT',
+  },
+  {
+    code: 'OPERATOR',
+    name: '运营',
+    description: '订单查看与人工处置；数据范围需显式授权',
+    permissions: ['order:read', 'order:fix', 'refund:create', 'merchant:read', 'report:read'],
+    dataScopeType: 'MERCHANT',
+  },
+  {
+    code: 'AUDITOR',
+    name: '审计',
+    description: '只读：审计日志、对账、报表、导出；数据范围全公司',
+    permissions: ['order:read', 'merchant:read', 'reconcile:read', 'report:read', 'audit:read', 'data:export'],
+    dataScopeType: 'ALL',
+  },
+]
+
+/* ------------------------------------------------------------------ */
+/* 实体                                                                */
+/* ------------------------------------------------------------------ */
+
+export interface StoreRecord {
+  id: number
+  name: string
+}
+
+export interface MerchantRecord {
+  id: number
+  merchantNo: string
+  merchantName: string
+  merchantType: MerchantType
+  status: MerchantStatus
+  parentMerchantId: number | null
+  appId: string | null
+  subAppId: string | null
+  subAppIdBound: boolean
+  feeRateBp: number
+  contactName: string | null
+  disabledReason: string | null
+  createdAt: string
+  updatedAt: string
+  stores: StoreRecord[]
+  apiV3KeyConfigured: boolean
+  appSecretConfigured: boolean
+}
+
+export interface OrderRecord {
+  id: number
+  outTradeNo: string
+  merchantId: number
+  storeId: number | null
+  appId: string | null
+  subAppId: string | null
+  channel: string
+  payMethod: PayMethod
+  amountCents: number
+  paidAmountCents: number
+  refundedAmountCents: number
+  feeAmountCents: number
+  feeRateBp: number
+  status: OrderStatus
+  transactionId: string | null
+  description: string | null
+  payerOpenId: string | null
+  createdAt: string
+  expireAt: string | null
+  paidAt: string | null
+  closedAt: string | null
+  closeReason: string | null
+  stateLogs: OrderStateLogView[]
+}
+
+export interface CertRecord extends CertView {
+  merchantId: number
+}
+
+export interface BatchRecord
+  extends Omit<BatchView, 'fileHash' | 'failureReason' | 'finishedAt'> {
+  fileHash: string
+  failureReason: string | null
+  finishedAt: string | null
+  fileName: string
+  storagePath: string
+}
+
+export interface DiffRecord extends ReconcileDiffView {
+  batchId: number
+}
+
+export interface UserRecord extends UserView {
+  password: string
+  dataScopeMerchantIds: number[]
+  dataScopeStoreIds: number[]
+}
+
+export interface MockDb {
+  merchants: MerchantRecord[]
+  orders: OrderRecord[]
+  refunds: RefundView[]
+  certs: CertRecord[]
+  platformCerts: PlatformCertView[]
+  batches: BatchRecord[]
+  diffs: DiffRecord[]
+  users: UserRecord[]
+  roles: RoleView[]
+  permissions: PermissionView[]
+  auditLogs: AuditView[]
+}
+
+/* ------------------------------------------------------------------ */
+/* 生成：商户                                                          */
+/* ------------------------------------------------------------------ */
+
+const MERCHANT_SEEDS: Array<{
+  name: string
+  type: MerchantType
+  feeRateBp: number
+  contact: string
+  stores: string[]
+  status: MerchantStatus
+}> = [
+  { name: '望京小腰餐饮管理有限公司', type: 'SUB_MERCHANT', feeRateBp: 60, contact: '王磊', stores: ['望京SOHO店', '中关村店'], status: 'ACTIVE' },
+  { name: '老王炭火烧烤（连锁）', type: 'SUB_MERCHANT', feeRateBp: 60, contact: '王建国', stores: ['三里屯店'], status: 'ACTIVE' },
+  { name: '鲜果时光生鲜超市', type: 'NORMAL', feeRateBp: 38, contact: '李婷', stores: ['五道口店', '回龙观店'], status: 'ACTIVE' },
+  { name: '星火咖啡（中国）有限公司', type: 'SERVICE_PROVIDER', feeRateBp: 35, contact: '陈晓', stores: ['国贸店', '金融街店'], status: 'ACTIVE' },
+  { name: '康体健身工作室', type: 'SUB_MERCHANT', feeRateBp: 55, contact: '赵敏', stores: ['朝阳门店'], status: 'ACTIVE' },
+  { name: '优品便利连锁', type: 'NORMAL', feeRateBp: 45, contact: '孙浩', stores: ['西二旗店'], status: 'DISABLED' },
+  { name: '花young花艺工作室', type: 'SUB_MERCHANT', feeRateBp: 60, contact: '周琳', stores: ['建外SOHO店'], status: 'ACTIVE' },
+  { name: '轻食沙拉吧', type: 'NORMAL', feeRateBp: 60, contact: '吴凡', stores: ['亦庄店'], status: 'PENDING' },
+]
+
+const DESCRIPTIONS = ['堂食消费', '外卖订单', '会员储值', '套餐购买', '门店自提', '月卡续费', '生鲜配送', '咖啡饮品']
+const PAY_METHODS: PayMethod[] = ['JSAPI', 'NATIVE', 'H5', 'APP']
+
+const ORDER_SOURCE_LABELS: Record<OrderSource, string> = {
+  CALLBACK: '回调',
+  QUERY: '主动查单',
+  MANUAL: '人工',
+  RECONCILE: '对账',
+}
+
 function buildMerchants(): MerchantRecord[] {
   return MERCHANT_SEEDS.map((seed, index) => {
-    const id = `M${String(index + 1).padStart(4, '0')}`
-    const stores = seed.stores.map((name, storeIndex) => ({
-      id: `S${String(index + 1).padStart(2, '0')}${String(storeIndex + 1)}`,
-      name,
-    }))
+    const id = index + 1
+    const stores = seed.stores.map((name, storeIndex) => ({ id: id * 10 + storeIndex + 1, name }))
     return {
       id,
-      merchantNo: `19000${String(index + 1).padStart(5, '0')}`,
+      merchantNo: `19000${String(id).padStart(5, '0')}`,
       merchantName: seed.name,
       merchantType: seed.type,
       status: seed.status,
+      parentMerchantId: seed.type === 'SUB_MERCHANT' ? 4 : null,
       appId: `wx${bytesHex(4)}${String(index).padStart(4, '0')}`,
-      subAppId: index % 3 === 0 ? `wxa${bytesHex(8).slice(0, 14)}` : null,
+      subAppId: index % 3 === 0 ? `wx${bytesHex(8).slice(0, 16)}` : null,
       subAppIdBound: index % 3 === 0,
       feeRateBp: seed.feeRateBp,
-      updatedAt: isoDaysAgo(randInt(0, 20), randInt(1, 20), randInt(0, 59)),
-      parentMerchantId: seed.type === 'SUB' ? 'M0004' : null,
       contactName: seed.contact,
+      disabledReason: seed.status === 'DISABLED' ? '经营异常，暂停收款' : null,
       createdAt: isoDaysAgo(randInt(30, 300), 10, 0),
-      todayAmountCents: 0,
-      monthAmountCents: 0,
+      updatedAt: isoDaysAgo(randInt(0, 20), randInt(1, 20), randInt(0, 59)),
       stores,
+      apiV3KeyConfigured: index % 4 !== 3,
+      appSecretConfigured: index % 3 !== 2,
     }
   })
 }
 
-/** 状态分布：多数已支付，少量进行中/已关闭，保证列表筛选有东西可点 */
+/* ------------------------------------------------------------------ */
+/* 生成：订单                                                          */
+/* ------------------------------------------------------------------ */
+
+/** 状态分布：多数已支付，少量进行中/异常，保证筛选有东西可点 */
 const ORDER_STATUS_POOL: OrderStatus[] = [
   'PAID',
   'PAID',
@@ -366,175 +311,152 @@ const ORDER_STATUS_POOL: OrderStatus[] = [
   'PAID',
   'PAID',
   'PAID',
+  'PAID',
   'REFUNDED',
+  'PARTIAL_REFUNDED',
+  'REFUNDING',
   'PAYING',
   'CLOSED',
   'CREATED',
-  'FAILED',
+  'PAY_FAILED',
 ]
+
+function paidLike(status: OrderStatus): boolean {
+  return status === 'PAID' || status === 'REFUNDING' || status === 'PARTIAL_REFUNDED' || status === 'REFUNDED'
+}
+
+function transition(
+  from: OrderStatus | null,
+  to: OrderStatus,
+  event: OrderEvent,
+  source: OrderSource,
+  detail: string,
+  occurredAt: string,
+): OrderStateLogView {
+  return { fromStatus: from, toStatus: to, event, source, sourceLabel: ORDER_SOURCE_LABELS[source], detail, occurredAt }
+}
 
 function buildOrders(merchants: MerchantRecord[]): OrderRecord[] {
   const orders: OrderRecord[] = []
-  const enabledMerchants = merchants.filter((m) => m.status !== 'DISABLED')
+  const activeMerchants = merchants.filter((m) => m.status === 'ACTIVE')
 
   for (let i = 0; i < 268; i += 1) {
-    const merchant = enabledMerchants[i % enabledMerchants.length]
+    const merchant = activeMerchants[i % activeMerchants.length]
     const store = merchant.stores[i % merchant.stores.length]
     const daysAgo = i < 12 ? 0 : randInt(0, 29)
     const hour = randInt(1, 15) // UTC，对应北京时间 9:00~23:00
     const createdAt = isoDaysAgo(daysAgo, hour, randInt(0, 59), randInt(0, 59))
     const status = pick(ORDER_STATUS_POOL)
-    const totalCents = randInt(1, 800) * 100 + randInt(0, 99)
+    const amountCents = randInt(1, 800) * 100 + randInt(0, 99)
     const payMethod = pick(PAY_METHODS)
-    const paid = status === 'PAID' || status === 'REFUNDED' || status === 'REFUNDING'
+    const paid = paidLike(status)
     const seq = String(i + 1).padStart(6, '0')
     const datePart = createdAt.slice(0, 10).replace(/-/g, '')
     const outTradeNo = `T${datePart}${seq}`
-    const feeCents = paid ? Math.round((totalCents * merchant.feeRateBp) / 10000) : 0
+    const feeAmountCents = paid ? Math.round((amountCents * merchant.feeRateBp) / 10000) : 0
 
-    const stateLogs: OrderStateLog[] = [
-      {
-        id: `${outTradeNo}-1`,
-        fromStatus: null,
-        toStatus: 'CREATED',
-        source: 'MANUAL',
-        operator: pick(OPERATORS),
-        remark: '创建订单',
-        createdAt,
-      },
+    const stateLogs: OrderStateLogView[] = [
+      transition(null, 'CREATED', 'PREPAY_CREATED', 'MANUAL', '后台创建订单', createdAt),
     ]
     if (status !== 'CREATED') {
-      stateLogs.push({
-        id: `${outTradeNo}-2`,
-        fromStatus: 'CREATED',
-        toStatus: 'PAYING',
-        source: 'SYSTEM',
-        operator: 'system',
-        remark: '调用统一下单获得 prepay_id',
-        createdAt,
-      })
+      stateLogs.push(transition('CREATED', 'PAYING', 'PREPAY_CREATED', 'MANUAL', '调用统一下单取得 prepay_id', createdAt))
     }
     if (paid) {
-      stateLogs.push({
-        id: `${outTradeNo}-3`,
-        fromStatus: 'PAYING',
-        toStatus: 'PAID',
-        source: pick<StateSource>(['CALLBACK', 'QUERY']),
-        operator: 'system',
-        remark: '支付成功通知已验签解密',
-        createdAt,
-      })
+      stateLogs.push(
+        transition('PAYING', 'PAID', 'PAY_SUCCEEDED', pick<OrderSource>(['CALLBACK', 'QUERY']), '支付结果已验签解密', createdAt),
+      )
+    }
+    if (status === 'PAY_FAILED') {
+      stateLogs.push(transition('PAYING', 'PAY_FAILED', 'PAY_FAILED', 'CALLBACK', '渠道返回支付失败', createdAt))
     }
     if (status === 'CLOSED') {
-      stateLogs.push({
-        id: `${outTradeNo}-3c`,
-        fromStatus: 'CREATED',
-        toStatus: 'CLOSED',
-        source: 'MANUAL',
-        operator: pick(OPERATORS),
-        remark: '用户超时未支付，人工关单',
-        createdAt,
-      })
+      stateLogs.push(transition('CREATED', 'CLOSED', 'ORDER_CLOSED', 'MANUAL', '用户超时未支付，人工关单', createdAt))
     }
 
     orders.push({
+      id: i + 1,
       outTradeNo,
-      transactionId: paid ? `42000${bytesHex(8).toUpperCase()}` : null,
       merchantId: merchant.id,
-      merchantName: merchant.merchantName,
-      storeId: store.id,
-      storeName: store.name,
-      status,
+      storeId: store?.id ?? null,
+      appId: merchant.appId,
+      subAppId: merchant.subAppId,
+      channel: 'WECHAT',
       payMethod,
+      amountCents,
+      paidAmountCents: paid ? amountCents : 0,
+      refundedAmountCents: 0,
+      feeAmountCents,
+      feeRateBp: merchant.feeRateBp,
+      status,
+      transactionId: paid ? `42000${bytesHex(8).toUpperCase()}` : null,
       description: pick(DESCRIPTIONS),
-      totalCents,
-      paidCents: paid ? totalCents : 0,
-      refundedCents: 0,
-      feeCents,
-      payerOpenId: payMethod === 'JSAPI' || payMethod === 'MINI_PROGRAM' ? `o${bytesHex(13)}` : null,
+      payerOpenId: payMethod === 'JSAPI' ? `o${bytesHex(13)}` : null,
       createdAt,
-      paidAt: paid ? createdAt : null,
       expireAt: isoDaysAgo(daysAgo, hour + 1, 0),
-      closedReason: status === 'CLOSED' ? '超时未支付' : null,
-      prepayId: paid ? `wx${bytesHex(10)}` : null,
-      dataSource: paid
-        ? [pick<StateSource>(['CALLBACK', 'QUERY']), 'RECONCILE']
-        : ['MANUAL'],
-      reconcileStatus: paid ? pick(['MATCHED', 'MATCHED', 'MATCHED', 'DIFF', 'PENDING']) : 'NOT_RECONCILED',
-      reconcileBatchId: null,
+      paidAt: paid ? createdAt : null,
+      closedAt: status === 'CLOSED' ? createdAt : null,
+      closeReason: status === 'CLOSED' ? '超时未支付' : null,
       stateLogs,
-      channelRawPayload: paid
-        ? JSON.stringify(
-            {
-              trade_state: 'SUCCESS',
-              transaction_id: `42000${bytesHex(8).toUpperCase()}`,
-              out_trade_no: outTradeNo,
-              total: totalCents,
-              payer: { openid: `o${bytesHex(6)}****` },
-              success_time: createdAt,
-            },
-            null,
-            2,
-          )
-        : null,
     })
   }
   return orders
 }
 
+/* ------------------------------------------------------------------ */
+/* 生成：退款                                                          */
+/* ------------------------------------------------------------------ */
+
 const REFUND_REASONS = ['用户申请退货', '商品缺货', '重复支付', '服务未履约', '协商退款', '活动价差补偿']
 
-function buildRefunds(orders: OrderRecord[]): RefundRecord[] {
-  const paidOrders = orders.filter((order) => order.status === 'PAID' || order.status === 'REFUNDED')
-  const refunds: RefundRecord[] = []
+function buildRefunds(orders: OrderRecord[]): RefundView[] {
+  const paidOrders = orders.filter((order) => paidLike(order.status))
+  const refunds: RefundView[] = []
 
   for (let i = 0; i < 96; i += 1) {
     const order = paidOrders[(i * 7) % paidOrders.length]
     if (!order) continue
-    const remaining = order.totalCents - order.refundedCents
+    const remaining = order.amountCents - order.refundedAmountCents
     if (remaining <= 0) continue
     const isFull = i % 4 === 0
     const amountCents = isFull ? remaining : Math.max(100, Math.floor(remaining / 2 / 100) * 100)
-    const status: RefundStatus = pick([
-      'SUCCESS',
-      'SUCCESS',
-      'SUCCESS',
-      'PENDING_APPROVAL',
-      'PROCESSING',
-      'FAILED',
-      'CLOSED',
-    ])
-    const outRefundNo = `R${order.outTradeNo.slice(1)}${String(i + 1).padStart(3, '0')}`
+    const status = pick<RefundStatus>(['SUCCESS', 'SUCCESS', 'SUCCESS', 'CREATED', 'PROCESSING', 'FAILED'])
+
     const createdAt = order.paidAt ?? order.createdAt
-    const refund: RefundRecord = {
-      outRefundNo,
+    const refund: RefundView = {
+      id: i + 1,
+      outRefundNo: `R${order.outTradeNo.slice(1)}${String(i + 1).padStart(3, '0')}`,
       outTradeNo: order.outTradeNo,
-      merchantId: order.merchantId,
-      merchantName: order.merchantName,
-      status,
       amountCents,
+      status,
+      channelRefundId: status === 'SUCCESS' ? `50300${bytesHex(8).toUpperCase()}` : null,
       reason: pick(REFUND_REASONS),
+      operatorId: pick(['U1', 'U2', 'U3']),
       requiresApproval: amountCents > 500000,
-      createdBy: pick(['finance01', 'operator02', 'admin']),
       approvedBy: null,
+      approvedAt: null,
+      failureCode: status === 'FAILED' ? 'NOT_ENOUGH' : null,
       createdAt,
-      finishedAt: status === 'SUCCESS' ? createdAt : null,
+      finishedAt: status === 'SUCCESS' || status === 'FAILED' ? createdAt : null,
+    }
+
+    if (refund.requiresApproval && status !== 'FAILED') {
+      refund.approvedBy = pick(['U1', 'U2'])
+      refund.approvedAt = createdAt
     }
     if (status === 'SUCCESS') {
-      order.refundedCents += amountCents
-      order.status = order.refundedCents >= order.totalCents ? 'REFUNDED' : 'REFUNDING'
-      order.stateLogs.push({
-        id: `${order.outTradeNo}-r${i}`,
-        fromStatus: 'PAID',
-        toStatus: order.status,
-        source: 'MANUAL',
-        operator: refund.createdBy,
-        remark: `退款 ${outRefundNo} 成功`,
-        createdAt,
-      })
-    }
-    if (status === 'PROCESSING' || status === 'SUCCESS') {
-      refund.approvedBy = refund.requiresApproval ? pick(['finance01', 'admin']) : refund.createdBy
+      order.refundedAmountCents += amountCents
+      order.status =
+        order.refundedAmountCents >= order.amountCents ? 'REFUNDED' : 'PARTIAL_REFUNDED'
+      order.stateLogs.push(
+        transition(
+          'PAID',
+          order.status,
+          'REFUND_SUCCEEDED',
+          'MANUAL',
+          `退款 ${refund.outRefundNo} 成功`,
+          createdAt,
+        ),
+      )
     }
     refunds.push(refund)
   }
@@ -542,69 +464,79 @@ function buildRefunds(orders: OrderRecord[]): RefundRecord[] {
   return refunds
 }
 
-function certStatus(notAfter: string): CertStatus {
-  const days = (new Date(notAfter).valueOf() - Date.now()) / 86400000
-  if (days < 0) return 'EXPIRED'
-  if (days < 45) return 'EXPIRING'
-  return 'ACTIVE'
+/* ------------------------------------------------------------------ */
+/* 生成：证书                                                          */
+/* ------------------------------------------------------------------ */
+
+function certStatusOf(notAfter: string): CertStatus {
+  return new Date(notAfter).valueOf() < Date.now() ? 'EXPIRED' : 'ACTIVE'
 }
 
 function buildCerts(merchants: MerchantRecord[]): CertRecord[] {
   const certs: CertRecord[] = []
+  let id = 1
   merchants.forEach((merchant, merchantIndex) => {
     const count = merchantIndex % 3 === 0 ? 2 : 1
     for (let i = 0; i < count; i += 1) {
       const notBefore = isoDaysAgo(200 - i * 30, 0, 0)
       const notAfter = isoDaysAgo(-(140 + i * 30), 0, 0)
       certs.push({
-        id: `C${String(merchantIndex + 1).padStart(2, '0')}${i + 1}`,
+        id: id++,
         merchantId: merchant.id,
         serialNo: bytesHex(16).toUpperCase(),
-        status: certStatus(notAfter),
+        status: certStatusOf(notAfter),
         notBefore,
         notAfter,
         createdAt: isoDaysAgo(200 - i * 30, 3, 0),
+        retiredAt: null,
       })
     }
   })
-  // 一枚快到期、一枚已吊销，便于演示提醒与徽标
+  // 一张已过期、一张处于轮换并存期、一张已下线，便于演示各种状态
+  if (certs[0]) {
+    certs[0].notAfter = isoDaysAgo(5, 0, 0)
+    certs[0].status = 'EXPIRED'
+  }
   if (certs[1]) {
-    certs[1].status = 'EXPIRING'
+    certs[1].status = 'ROTATING'
     certs[1].notAfter = isoDaysAgo(-12, 0, 0)
   }
   if (certs[2]) {
-    certs[2].status = 'REVOKED'
+    certs[2].status = 'RETIRED'
+    certs[2].retiredAt = isoDaysAgo(3, 0, 0)
   }
   return certs
 }
 
-function buildPlatformCerts(): PlatformCert[] {
+function buildPlatformCerts(): PlatformCertView[] {
   return [
     {
       serialNo: '5C1A2B3D4E5F60718293A4B5C6D7E8F9',
       notBefore: isoDaysAgo(240, 0, 0),
       notAfter: isoDaysAgo(-480, 0, 0),
-      status: 'ACTIVE',
-      fetchedAt: isoDaysAgo(1, 4, 0),
+      usable: true,
     },
     {
       serialNo: '9F8E7D6C5B4A39281706F5E4D3C2B1A0',
       notBefore: isoDaysAgo(700, 0, 0),
       notAfter: isoDaysAgo(30, 0, 0),
-      status: 'EXPIRING',
-      fetchedAt: isoDaysAgo(1, 4, 0),
+      usable: false,
     },
   ]
 }
 
-const DIFF_LABELS: Record<DiffCode, { label: string; risk: boolean }> = {
-  D01: { label: '长款：渠道有、本地无', risk: false },
-  D02: { label: '短款：本地有、渠道无', risk: true },
-  D03: { label: '金额不符', risk: true },
-  D04: { label: '状态不符（本地 PAYING / 渠道 SUCCESS）', risk: false },
-  D05: { label: '退款差异：本地有退款、渠道无', risk: true },
-  D06: { label: '手续费不符（费率配置错）', risk: true },
-  D07: { label: '重复记录：同单号多条', risk: false },
+/* ------------------------------------------------------------------ */
+/* 生成：对账批次与差异                                                */
+/* ------------------------------------------------------------------ */
+
+const DIFF_LABELS: Record<DiffCode, { label: string; risk: boolean; autoFixable: boolean }> = {
+  D01: { label: '长款', risk: false, autoFixable: true },
+  D02: { label: '短款', risk: true, autoFixable: false },
+  D03: { label: '金额不符', risk: true, autoFixable: false },
+  D04: { label: '状态不符', risk: false, autoFixable: true },
+  D05: { label: '退款差异', risk: true, autoFixable: false },
+  D06: { label: '手续费不符', risk: true, autoFixable: false },
+  D07: { label: '重复记录', risk: false, autoFixable: true },
 }
 
 function buildBatchesAndDiffs(
@@ -613,159 +545,254 @@ function buildBatchesAndDiffs(
 ): { batches: BatchRecord[]; diffs: DiffRecord[] } {
   const batches: BatchRecord[] = []
   const diffs: DiffRecord[] = []
-  const billTypes: BillType[] = ['TRANSACTION', 'REFUND']
+  const billTypes: BillType[] = ['TRADE', 'REFUND', 'FUND']
+  let batchId = 1
+  let diffId = 1
 
   for (let day = 0; day < 7; day += 1) {
     const billDate = isoDaysAgo(day, 0, 0).slice(0, 10)
     const candidates = merchants.filter((m) => m.status !== 'PENDING').slice(0, 3)
     candidates.forEach((merchant, merchantIndex) => {
       const billType = billTypes[(day + merchantIndex) % billTypes.length]
-      const batchId = `B${billDate.replace(/-/g, '')}${merchant.id}`
       const dayOrders = orders.filter(
         (order) => order.merchantId === merchant.id && order.createdAt.slice(0, 10) === billDate,
       )
       const totalCount = dayOrders.length
-      const totalAmountCents = dayOrders.reduce((sum, order) => sum + order.totalCents, 0)
+      const totalAmountCents = dayOrders.reduce((sum, order) => sum + order.amountCents, 0)
       const diffTotal = dayOrders.length === 0 ? 0 : randInt(0, 6)
+      const currentBatchId = batchId++
 
-      const batchDiffs: DiffRecord[] = []
       for (let d = 0; d < diffTotal; d += 1) {
         const code = pick(Object.keys(DIFF_LABELS) as DiffCode[])
         const meta = DIFF_LABELS[code]
         const baseOrder = dayOrders[d % Math.max(dayOrders.length, 1)]
-        const localAmount = baseOrder ? baseOrder.totalCents : randInt(1, 3000) * 100
+        const localAmount = baseOrder ? baseOrder.amountCents : randInt(1, 3000) * 100
         const gap = code === 'D03' ? randInt(1, 20) * 100 : code === 'D06' ? randInt(1, 40) : 0
-        const status: DiffStatusCode = pick(['OPEN', 'OPEN', 'OPEN', 'HANDLING', 'RESOLVED', 'IGNORED'])
-        batchDiffs.push({
-          id: `${batchId}-D${d + 1}`,
-          batchId,
+        const status: DiffStatus = pick<DiffStatus>(['OPEN', 'OPEN', 'OPEN', 'OPEN', 'HANDLED', 'IGNORED'])
+        const handled = status !== 'OPEN'
+        diffs.push({
+          id: diffId++,
+          batchId: currentBatchId,
           diffCode: code,
           diffCodeLabel: meta.label,
-          outTradeNo: baseOrder ? baseOrder.outTradeNo : `T${billDate.replace(/-/g, '')}9${String(d).padStart(5, '0')}`,
+          outTradeNo: baseOrder
+            ? baseOrder.outTradeNo
+            : `T${billDate.replace(/-/g, '')}9${String(d).padStart(5, '0')}`,
           outRefundNo: code === 'D05' ? `R${billDate.replace(/-/g, '')}9${String(d).padStart(5, '0')}` : null,
           channelTxnId: `42000${bytesHex(8).toUpperCase()}`,
-          localAmountCents: code === 'D01' ? null : localAmount,
-          channelAmountCents: code === 'D02' ? null : localAmount + gap,
+          localAmountCents: localAmount,
+          channelAmountCents: localAmount + gap,
           amountGapCents: gap,
           detail:
             code === 'D03'
               ? `本地记录 ${localAmount} 分，渠道账单 ${localAmount + gap} 分，差额 ${gap} 分`
               : code === 'D06'
                 ? `按 ${merchant.feeRateBp}bp 计算手续费，渠道账单多收 ${gap} 分`
-                : meta.label,
+                : `${meta.label}：${DIFF_DESCRIPTIONS[code]}`,
           status,
           assetLossRisk: meta.risk,
+          autoFixable: meta.autoFixable,
+          handledBy: handled ? 'admin' : null,
+          handlingAction: handled ? (status === 'IGNORED' ? 'IGNORE' : 'FREEZE') : null,
+          handledNote: handled ? '已核对渠道账单，留待财务复核' : null,
         })
       }
 
-      const resolved = batchDiffs.filter((diff) => diff.status === 'RESOLVED' || diff.status === 'IGNORED')
-      const openDiffs = batchDiffs.filter((diff) => diff.status === 'OPEN' || diff.status === 'HANDLING')
-      const status: ReconcileBatch['status'] =
-        diffTotal === 0 ? 'MATCHED' : openDiffs.length === 0 ? 'MATCHED' : 'DIFF'
+      const batchDiffs = diffs.filter((diff) => diff.batchId === currentBatchId)
+      const openDiffs = batchDiffs.filter((diff) => diff.status === 'OPEN')
+      const status: BatchStatus =
+        diffTotal === 0 || openDiffs.length === 0 ? 'SUCCESS' : 'DIFF'
 
       batches.push({
-        id: batchId,
+        id: currentBatchId,
         merchantId: merchant.id,
-        merchantName: merchant.merchantName,
         billType,
         billDate,
         status,
         totalCount,
         totalAmountCents,
-        fileHash: fakeHash(`${batchId}:${billDate}`),
+        fileHash: fakeHash(`${currentBatchId}:${billDate}`),
+        failureReason: null,
         createdAt: isoDaysAgo(day, 3, 20),
-        matchedCount: totalCount - batchDiffs.length + resolved.length,
-        matchedAmountCents: totalAmountCents,
-        diffCount: batchDiffs.length,
-        assetLossRiskCount: batchDiffs.filter((diff) => diff.assetLossRisk).length,
         finishedAt: isoDaysAgo(day, 3, 26),
-      })
-      diffs.push(...batchDiffs)
-
-      dayOrders.forEach((order) => {
-        order.reconcileBatchId = batchId
+        fileName: `${billType}_${billDate}_${merchant.merchantNo}.csv`,
+        storagePath: `/data/bills/${billDate}/${merchant.merchantNo}.csv.gz`,
       })
     })
   }
 
-  // 把订单与差异关联起来（可核对性：订单详情能看到差异标记）
-  const openTradeNos = new Set(diffs.filter((d) => d.status !== 'RESOLVED').map((d) => d.outTradeNo))
-  orders.forEach((order) => {
-    if (openTradeNos.has(order.outTradeNo)) order.reconcileStatus = 'DIFF'
-    else if (order.reconcileBatchId) order.reconcileStatus = 'MATCHED'
-  })
-
   return { batches, diffs }
 }
 
-function buildUsers(): UserItem[] {
-  const seeds = [
-    { username: 'admin', displayName: '超级管理员', roles: ['SUPER_ADMIN'], status: 'ACTIVE' as const },
-    { username: 'finance01', displayName: '财务-张萍', roles: ['FINANCE'], status: 'ACTIVE' as const },
-    { username: 'operator02', displayName: '运营-刘洋', roles: ['OPERATOR'], status: 'ACTIVE' as const },
-    { username: 'auditor03', displayName: '审计-郑楠', roles: ['AUDITOR'], status: 'ACTIVE' as const },
-    { username: 'demo', displayName: '演示账号', roles: ['OPERATOR'], status: 'ACTIVE' as const },
-    { username: 'leaver06', displayName: '离职-孙强', roles: ['OPERATOR'], status: 'DISABLED' as const },
-  ]
-  return seeds.map((seed, index) => ({
-    id: `U${String(index + 1).padStart(4, '0')}`,
-    username: seed.username,
-    displayName: seed.displayName,
-    mobile: `13${randInt(100000000, 999999999)}`,
-    status: seed.status,
-    roles: seed.roles,
-    mfaBound: index % 2 === 0,
-    lastLoginAt: isoDaysAgo(randInt(0, 9), randInt(1, 12), randInt(0, 59)),
-    createdAt: isoDaysAgo(randInt(60, 400), 6, 0),
-  }))
+const DIFF_DESCRIPTIONS: Record<DiffCode, string> = {
+  D01: '渠道有记录、本地无订单',
+  D02: '本地有订单、渠道无记录',
+  D03: '本地与渠道金额不一致',
+  D04: '本地状态与渠道状态不一致',
+  D05: '本地退款单在渠道账单中不存在',
+  D06: '手续费与费率表不一致',
+  D07: '同一单号出现多条记录',
 }
 
-const AUDIT_ACTIONS: Array<{
-  action: string
-  label: string
-  resourceType: string
-  resourceId: () => string
-}> = [
-  { action: 'AUTH_LOGIN', label: '用户登录', resourceType: 'SESSION', resourceId: () => `S-${bytesHex(4)}` },
-  { action: 'ORDER_CLOSE', label: '关闭订单', resourceType: 'ORDER', resourceId: () => 'T20261206' + String(randInt(1, 268)).padStart(6, '0') },
-  { action: 'REFUND_CREATE', label: '发起退款', resourceType: 'REFUND', resourceId: () => `R2026120600${randInt(1, 96)}` },
-  { action: 'REFUND_APPROVE', label: '复核退款', resourceType: 'REFUND', resourceId: () => `R2026120600${randInt(1, 96)}` },
-  { action: 'MERCHANT_DISABLE', label: '停用商户', resourceType: 'MERCHANT', resourceId: () => `M000${randInt(1, 8)}` },
-  { action: 'MERCHANT_PATCH', label: '修改商户费率', resourceType: 'MERCHANT', resourceId: () => `M000${randInt(1, 8)}` },
-  { action: 'CERT_ROTATE', label: '轮换商户证书', resourceType: 'CERT', resourceId: () => `C0${randInt(1, 8)}1` },
-  { action: 'DIFF_HANDLE', label: '处理对账差异', resourceType: 'RECONCILE_DIFF', resourceId: () => `B-${bytesHex(3)}` },
-  { action: 'ROLE_UPDATE', label: '修改角色权限', resourceType: 'ROLE', resourceId: () => pick(ROLE_DEFINITIONS).code },
-  { action: 'USER_RESET_PASSWORD', label: '重置用户密码', resourceType: 'USER', resourceId: () => `U000${randInt(1, 6)}` },
+/* ------------------------------------------------------------------ */
+/* 生成：用户                                                          */
+/* ------------------------------------------------------------------ */
+
+function permissionsOf(roles: string[], roleTable: RoleView[]): string[] {
+  const set = new Set<string>()
+  roles.forEach((code) => {
+    roleTable.find((role) => role.code === code)?.permissions.forEach((p) => set.add(p))
+  })
+  return Array.from(set)
+}
+
+function buildUsers(roleTable: RoleView[]): UserRecord[] {
+  const seeds: Array<{
+    username: string
+    displayName: string
+    password: string
+    roles: string[]
+    status: string
+    mfaEnabled: boolean
+    mustChangePassword: boolean
+    merchantIds?: number[]
+  }> = [
+    {
+      username: 'admin',
+      displayName: '超级管理员',
+      password: 'demo123456',
+      roles: ['SUPER_ADMIN'],
+      status: 'ACTIVE',
+      mfaEnabled: true,
+      mustChangePassword: false,
+    },
+    {
+      username: 'finance01',
+      displayName: '财务-张萍',
+      password: 'demo123456',
+      roles: ['FINANCE'],
+      status: 'ACTIVE',
+      mfaEnabled: false,
+      mustChangePassword: false,
+      merchantIds: [1, 2, 3],
+    },
+    {
+      username: 'operator02',
+      displayName: '运营-刘洋',
+      password: 'demo123456',
+      roles: ['OPERATOR'],
+      status: 'ACTIVE',
+      mfaEnabled: false,
+      mustChangePassword: false,
+      merchantIds: [1, 2],
+    },
+    {
+      username: 'auditor03',
+      displayName: '审计-郑楠',
+      password: 'demo123456',
+      roles: ['AUDITOR'],
+      status: 'ACTIVE',
+      mfaEnabled: true,
+      mustChangePassword: false,
+    },
+    {
+      username: 'demo',
+      displayName: '演示账号',
+      password: 'demo123456',
+      roles: ['OPERATOR'],
+      status: 'ACTIVE',
+      mfaEnabled: false,
+      mustChangePassword: false,
+      merchantIds: [1, 2],
+    },
+    {
+      username: 'newbie',
+      displayName: '新人-孙强',
+      password: 'demo123456',
+      roles: ['OPERATOR'],
+      status: 'ACTIVE',
+      mfaEnabled: false,
+      mustChangePassword: true,
+      merchantIds: [1],
+    },
+    {
+      username: 'leaver06',
+      displayName: '离职-周涛',
+      password: 'demo123456',
+      roles: ['OPERATOR'],
+      status: 'DISABLED',
+      mfaEnabled: false,
+      mustChangePassword: false,
+    },
+  ]
+
+  return seeds.map((seed, index) => {
+    const roleScope = roleTable.find((role) => role.code === seed.roles[0])?.dataScopeType ?? 'ALL'
+    return {
+      id: index + 1,
+      username: seed.username,
+      displayName: seed.displayName,
+      status: seed.status,
+      mfaEnabled: seed.mfaEnabled,
+      roles: [...seed.roles],
+      permissions: permissionsOf(seed.roles, roleTable),
+      dataScopeType: roleScope,
+      mustChangePassword: seed.mustChangePassword,
+      lastLoginAt: isoDaysAgo(randInt(0, 9), randInt(1, 12), randInt(0, 59)),
+      password: seed.password,
+      dataScopeMerchantIds: seed.merchantIds ?? [],
+      dataScopeStoreIds: [],
+    }
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* 生成：审计日志（哈希链）                                            */
+/* ------------------------------------------------------------------ */
+
+const AUDIT_ACTIONS: Array<{ action: string; resourceType: string; resourceId: () => string }> = [
+  { action: 'AUTH_LOGIN', resourceType: 'SESSION', resourceId: () => `S-${bytesHex(4)}` },
+  {
+    action: 'ORDER_CLOSE',
+    resourceType: 'ORDER',
+    resourceId: () => `T20261206${String(randInt(1, 268)).padStart(6, '0')}`,
+  },
+  { action: 'REFUND_CREATE', resourceType: 'REFUND', resourceId: () => `R20261206${String(randInt(1, 96)).padStart(5, '0')}` },
+  { action: 'REFUND_APPROVE', resourceType: 'REFUND', resourceId: () => `R20261206${String(randInt(1, 96)).padStart(5, '0')}` },
+  { action: 'MERCHANT_DISABLE', resourceType: 'MERCHANT', resourceId: () => String(randInt(1, 8)) },
+  { action: 'MERCHANT_UPDATE', resourceType: 'MERCHANT', resourceId: () => String(randInt(1, 8)) },
+  { action: 'CERT_IMPORT', resourceType: 'CERT', resourceId: () => String(randInt(1, 12)) },
+  { action: 'RECONCILE_DIFF_HANDLE', resourceType: 'RECONCILE_DIFF', resourceId: () => `B-${bytesHex(3)}` },
+  { action: 'ROLE_PERMISSION_REPLACE', resourceType: 'ROLE', resourceId: () => pick(ROLE_DEFINITIONS).code },
+  { action: 'USER_PASSWORD_RESET', resourceType: 'USER', resourceId: () => String(randInt(1, 7)) },
+  { action: 'SECRET_UPDATE', resourceType: 'MERCHANT_SECRET', resourceId: () => String(randInt(1, 8)) },
 ]
 
-function buildAuditLogs(): AuditLogItem[] {
-  const logs: AuditLogItem[] = []
+function buildAuditLogs(): AuditView[] {
+  const logs: AuditView[] = []
   let prevHash = '0'.repeat(32)
   // 关键：哈希链顺序必须与时间顺序一致，否则校验永远「断链」
   let cursorMs = Date.now() - 21 * 86400000
   for (let i = 0; i < 226; i += 1) {
     const action = pick(AUDIT_ACTIONS)
-    const actorType = pick<'USER' | 'SYSTEM' | 'API'>(['USER', 'USER', 'SYSTEM', 'API'])
+    const actorType = pick<string>(['USER', 'USER', 'SYSTEM', 'API'])
     const resourceId = action.resourceId()
     cursorMs += randInt(30, 120) * 60000
     const createdAt = new Date(Math.min(cursorMs, Date.now() - 60000)).toISOString()
     const hash = fakeHash(`${prevHash}|${action.action}|${resourceId}|${createdAt}`)
     logs.push({
-      id: `A${String(i + 1).padStart(5, '0')}`,
+      id: i + 1,
       traceId: bytesHex(16),
       actorType,
-      actorId: actorType === 'USER' ? pick(['U0001', 'U0002', 'U0003']) : actorType.toLowerCase(),
-      actorName: actorType === 'USER' ? pick(['超级管理员', '财务-张萍', '运营-刘洋']) : '系统任务',
+      actorId: actorType === 'USER' ? pick(['1', '2', '3']) : actorType.toLowerCase(),
       action: action.action,
-      actionLabel: action.label,
       resourceType: action.resourceType,
       resourceId,
-      before: action.action === 'MERCHANT_PATCH' ? '{"feeRateBp":55}' : null,
-      after: action.action === 'MERCHANT_PATCH' ? '{"feeRateBp":60}' : null,
       ip: `10.20.${randInt(0, 255)}.${randInt(1, 254)}`,
+      result: rand() > 0.04 ? 'SUCCESS' : 'FAILED',
       createdAt,
-      hash,
       prevHash,
+      hash,
     })
     prevHash = hash
   }
@@ -787,21 +814,7 @@ export function getDb(): MockDb {
   const certs = buildCerts(merchants)
   const platformCerts = buildPlatformCerts()
   const { batches, diffs } = buildBatchesAndDiffs(orders, merchants)
-
-  // 商户的今日/本月交易额由订单派生，保证和看板、报表一致
-  const today = new Date().toISOString().slice(0, 10)
-  const month = today.slice(0, 7)
-  merchants.forEach((merchant) => {
-    const paid = orders.filter(
-      (order) => order.merchantId === merchant.id && (order.status === 'PAID' || order.status === 'REFUNDED'),
-    )
-    merchant.todayAmountCents = paid
-      .filter((order) => (order.paidAt ?? '').slice(0, 10) === today)
-      .reduce((sum, order) => sum + order.paidCents, 0)
-    merchant.monthAmountCents = paid
-      .filter((order) => (order.paidAt ?? '').slice(0, 7) === month)
-      .reduce((sum, order) => sum + order.paidCents, 0)
-  })
+  const roles = ROLE_DEFINITIONS.map((role) => ({ ...role, permissions: [...role.permissions] }))
 
   cachedDb = {
     merchants,
@@ -811,9 +824,9 @@ export function getDb(): MockDb {
     platformCerts,
     batches,
     diffs,
-    users: buildUsers(),
+    users: buildUsers(roles),
+    roles,
     permissions: PERMISSION_CATALOG,
-    roles: ROLE_DEFINITIONS.map((role) => ({ ...role })),
     auditLogs: buildAuditLogs(),
   }
   return cachedDb
@@ -823,3 +836,5 @@ export function getDb(): MockDb {
 export function resetDb(): void {
   cachedDb = null
 }
+
+export { paidLike, permissionsOf, DIFF_LABELS }

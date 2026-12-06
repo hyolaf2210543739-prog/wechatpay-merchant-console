@@ -73,7 +73,8 @@ public class CallbackApplicationService {
             return CallbackAck.fail("未知商户");
         }
         if (certs.findActiveByMerchant(merchantId).isEmpty()) {
-            return CallbackAck.fail("商户证书未配置，无法验签");
+            // 我方配置缺失：不是报文的问题，回 503 让渠道重试比 401 更利于自愈
+            return CallbackAck.temporaryUnavailable("商户证书未配置，无法验签");
         }
         PayChannel channel = channels.resolve(io.github.wxmc.domain.channel.ChannelType.WECHAT_PAY,
             merchantId, merchant.appId(), merchant.subAppId());
@@ -88,7 +89,12 @@ public class CallbackApplicationService {
                 new String(body, java.nio.charset.StandardCharsets.UTF_8), null, false, "FAIL", 0,
                 clock.instant().toEpochMilli() - start.toEpochMilli(), start, null));
             LOG.warn("回调验签/解密失败 merchantId={} reason={}", merchantId, ex.getMessage());
-            return CallbackAck.fail("验签或解密失败");
+            // 平台证书尚未刷新 / 拉取失败属于"我方暂时不可用"，给渠道一个可重试的信号
+            boolean unavailable = String.valueOf(ex.channelCode()).contains("CERT")
+                || String.valueOf(ex.channelCode()).contains("UNAVAILABLE")
+                || String.valueOf(ex.getMessage()).contains("证书");
+            return unavailable ? CallbackAck.temporaryUnavailable("平台证书暂不可用，请稍后重试")
+                : CallbackAck.fail("验签或解密失败");
         }
 
         NotifyTask task = new NotifyTask(event.merchantId(), 0L, event.eventType(), event.resourceId(),

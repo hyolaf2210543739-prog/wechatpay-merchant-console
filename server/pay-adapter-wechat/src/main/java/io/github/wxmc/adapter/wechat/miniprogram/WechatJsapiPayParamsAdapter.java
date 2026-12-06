@@ -44,6 +44,13 @@ public final class WechatJsapiPayParamsAdapter implements JsapiPayParamsPort {
     private final Clock clock;
     private final MiniProgramPaySigner paySigner;
 
+    /**
+     * 容器使用的构造器（另一个重载供测试注入可控时钟/签名器）。
+     *
+     * <p>显式标注 {@code @Autowired} 是必要的：两个构造器都能被满足时，
+     * Spring 无法自行选择，会报 "No default constructor found" 让整个应用起不来。</p>
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public WechatJsapiPayParamsAdapter(MerchantCredentialProvider credentialProvider, Clock clock) {
         this(credentialProvider, clock, new MiniProgramPaySigner());
     }

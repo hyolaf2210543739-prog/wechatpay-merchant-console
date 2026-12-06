@@ -76,7 +76,13 @@ public final class EventQueueFake implements EventQueue {
 
         @Override
         public Optional<StoredResponse> tryReserve(String key, String requestFingerprint, Duration ttl) {
-            return Optional.ofNullable(responses.get(key));
+            StoredResponse existing = responses.get(key);
+            if (existing != null) {
+                return Optional.of(existing);
+            }
+            // 真实实现是 SETNX：抢到就写占位（带指纹），抢不到就返回已有响应
+            responses.put(key, new StoredResponse(requestFingerprint, 0, null));
+            return Optional.empty();
         }
 
         @Override

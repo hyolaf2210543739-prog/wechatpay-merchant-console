@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -20,15 +21,19 @@ import org.springframework.scheduling.annotation.Scheduled;
  * 但账单下载接口有频率限制，重复下载会触发渠道限流。</p>
  */
 @Configuration(proxyBeanMethods = false)
+@ConditionalOnProperty(name = "wxmc.jobs.enabled", havingValue = "true", matchIfMissing = true)
 public class ScheduledJobs {
 
-    private static final Logger log = LoggerFactory.getLogger(ScheduledJobs.class);
+    private static final Logger LOG = LoggerFactory.getLogger(ScheduledJobs.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final MaintenanceApplicationService maintenance;
+    private final io.github.wxmc.application.port.ChannelRegistry channelRegistry;
 
-    public ScheduledJobs(MaintenanceApplicationService maintenance) {
+    public ScheduledJobs(MaintenanceApplicationService maintenance,
+                         io.github.wxmc.application.port.ChannelRegistry channelRegistry) {
         this.maintenance = maintenance;
+        this.channelRegistry = channelRegistry;
     }
 
     /** 回调队列消费：1 秒一次，积压时靠扩容消费者而非拉长间隔。 */
@@ -37,7 +42,7 @@ public class ScheduledJobs {
         guard("consumeNotifyQueue", () -> {
             int processed = maintenance.consumeNotifyQueue(200);
             if (processed > 0) {
-                log.info("消费回调 {} 条", processed);
+                LOG.info("消费回调 {} 条", processed);
             }
         });
     }
@@ -48,7 +53,7 @@ public class ScheduledJobs {
         guard("queryStuckOrders", () -> {
             int handled = maintenance.queryStuckOrders(100);
             if (handled > 0) {
-                log.info("主动查单补偿 {} 笔", handled);
+                LOG.info("主动查单补偿 {} 笔", handled);
             }
         });
     }
@@ -59,7 +64,7 @@ public class ScheduledJobs {
         guard("closeExpiredOrders", () -> {
             int closed = maintenance.closeExpiredOrders(100);
             if (closed > 0) {
-                log.info("超时关单 {} 笔", closed);
+                LOG.info("超时关单 {} 笔", closed);
             }
         });
     }
@@ -70,7 +75,7 @@ public class ScheduledJobs {
         guard("retryRefunds", () -> {
             int handled = maintenance.retryRefunds(50);
             if (handled > 0) {
-                log.info("退款补偿 {} 笔", handled);
+                LOG.info("退款补偿 {} 笔", handled);
             }
         });
     }
@@ -81,7 +86,7 @@ public class ScheduledJobs {
         guard("requeueNotifications", () -> {
             int requeued = maintenance.requeuePendingNotifications(100);
             if (requeued > 0) {
-                log.info("补投回调 {} 条", requeued);
+                LOG.info("补投回调 {} 条", requeued);
             }
         });
     }
@@ -92,7 +97,7 @@ public class ScheduledJobs {
         guard("retireCertificates", () -> {
             int retired = maintenance.retireCertificates(50);
             if (retired > 0) {
-                log.info("退役证书 {} 张", retired);
+                LOG.info("退役证书 {} 张", retired);
             }
         });
     }
@@ -103,7 +108,7 @@ public class ScheduledJobs {
         guard("reconcileDaily", () -> {
             LocalDate yesterday = LocalDate.now(BUSINESS_ZONE).minusDays(1);
             var result = maintenance.reconcileDaily(yesterday);
-            log.info("日终对账完成 date={} 成功={} 失败={} 差异={}", yesterday, result.batchesSucceeded(),
+            LOG.info("日终对账完成 date={} 成功={} 失败={} 差异={}", yesterday, result.batchesSucceeded(),
                 result.batchesFailed(), result.diffCount());
         });
     }
@@ -114,7 +119,7 @@ public class ScheduledJobs {
         guard("aggregateReports", () -> {
             LocalDate yesterday = LocalDate.now(BUSINESS_ZONE).minusDays(1);
             int rows = maintenance.aggregateReports(yesterday);
-            log.info("报表预聚合完成 date={} 维度行={}", yesterday, rows);
+            LOG.info("报表预聚合完成 date={} 维度行={}", yesterday, rows);
         });
     }
 
@@ -125,9 +130,29 @@ public class ScheduledJobs {
             LocalDate yesterday = LocalDate.now(BUSINESS_ZONE).minusDays(1);
             AuditHasher.ChainVerification verification = maintenance.verifyAuditChain(yesterday);
             if (!verification.valid()) {
-                log.error("【P0】审计链校验失败 date={} reason={}", yesterday, verification.reason());
+                LOG.error("【P0】审计链校验失败 date={} reason={}", yesterday, verification.reason());
             } else {
-                log.info("审计链校验通过 date={} 条数={}", yesterday, verification.checkedCount());
+                LOG.info("审计链校验通过 date={} 条数={}", yesterday, verification.checkedCount());
+            }
+        });
+    }
+
+    /**
+     * 平台证书每日刷新（企划书 11.3：不做自动拉取，某个凌晨会全站验签失败）。
+     *
+     * <p>即使验签路径上有"未命中强制刷新"，这里仍要定时拉一次：
+     * 让新证书提前进入缓存，避免凌晨第一笔回调走"慢路径"。</p>
+     */
+    @Scheduled(cron = "${wxmc.wechat.pay.platform-cert-refresh-cron:0 30 3 * * *}")
+    public void refreshPlatformCertificates() {
+        guard("refreshPlatformCertificates", () -> {
+            if (channelRegistry instanceof io.github.wxmc.adapter.wechat.WechatChannelRegistry wechatRegistry) {
+                var report = wechatRegistry.refreshPlatformCertificates();
+                LOG.info("平台证书刷新完成：成功 {} 个商户，失败 {}", report.total() - report.failed(),
+                    report.failed());
+                if (!report.allSucceeded()) {
+                    LOG.error("部分商户平台证书刷新失败，回调验签可能受影响：{}", report.failedMerchantIds());
+                }
             }
         });
     }
@@ -137,7 +162,7 @@ public class ScheduledJobs {
             action.run();
         } catch (RuntimeException ex) {
             // 单个任务失败不得影响后续调度；异常进日志 + 指标由框架采集
-            log.error("定时任务失败 job={}", name, ex);
+            LOG.error("定时任务失败 job={}", name, ex);
         }
     }
 }

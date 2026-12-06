@@ -12,9 +12,11 @@ import type { CurrentUser } from '@/api/types'
 function grantUser(permissions: string[]): void {
   const store = useAuthStore()
   const profile: CurrentUser = {
-    userId: 'U0001',
+    userId: 1,
     username: 'tester',
     displayName: '测试员',
+    mfaBound: true,
+    mustChangePassword: false,
     roles: ['OPERATOR'],
     permissions,
     dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
@@ -33,10 +35,10 @@ function buildComponent(): ReturnType<typeof defineComponent> {
       }
       return () =>
         h('div', [
-          withPermission('order:close'),
-          withPermission('order:view'),
-          withPermission(['refund:approve', 'order:view']),
-          withPermission('merchant:disable', { disable: true }),
+          withPermission('order:fix'),
+          withPermission('order:read'),
+          withPermission(['refund:approve', 'order:read']),
+          withPermission('merchant:manage', { disable: true }),
         ])
     },
   })
@@ -48,30 +50,30 @@ describe('v-permission 指令', () => {
   })
 
   it('有权限时保留按钮', () => {
-    grantUser(['order:view', 'order:close', 'refund:approve'])
+    grantUser(['order:read', 'order:fix', 'refund:approve'])
     const wrapper = mount(buildComponent())
     const ids = wrapper.findAll('button').map((item) => item.attributes('id'))
-    expect(ids).toContain('order:close')
-    expect(ids).toContain('order:view')
-    expect(ids).toContain('refund:approve,order:view')
+    expect(ids).toContain('order:fix')
+    expect(ids).toContain('order:read')
+    expect(ids).toContain('refund:approve,order:read')
   })
 
   it('缺少权限时把按钮从 DOM 移除', () => {
-    grantUser(['order:view'])
+    grantUser(['order:read'])
     const wrapper = mount(buildComponent())
     const ids = wrapper.findAll('button').map((item) => item.attributes('id'))
-    expect(ids).not.toContain('order:close')
-    expect(ids).toContain('order:view')
+    expect(ids).not.toContain('order:fix')
+    expect(ids).toContain('order:read')
     // 数组写法是「任一命中」
-    expect(ids).toContain('refund:approve,order:view')
+    expect(ids).toContain('refund:approve,order:read')
   })
 
   it('.disable 修饰符改为置灰而不是移除', () => {
-    grantUser(['order:view'])
+    grantUser(['order:read'])
     const wrapper = mount(buildComponent())
     const buttons = wrapper.findAll('button')
     const disabled = buttons[buttons.length - 1]
-    expect(disabled.attributes('id')).toBe('merchant:disable')
+    expect(disabled.attributes('id')).toBe('merchant:manage')
     expect(disabled.attributes('disabled')).toBeDefined()
     expect(disabled.attributes('aria-disabled')).toBe('true')
     expect(disabled.classes()).toContain('permission-disabled')
@@ -86,7 +88,7 @@ describe('v-permission 指令', () => {
     grantUser(['order:*'])
     wrapper = mount(buildComponent())
     const ids = wrapper.findAll('button').map((item) => item.attributes('id'))
-    expect(ids).toContain('order:close')
-    expect(ids).toContain('order:view')
+    expect(ids).toContain('order:fix')
+    expect(ids).toContain('order:read')
   })
 })

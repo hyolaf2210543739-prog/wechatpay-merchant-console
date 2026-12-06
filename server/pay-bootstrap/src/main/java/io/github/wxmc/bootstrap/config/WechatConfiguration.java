@@ -143,7 +143,15 @@ public class WechatConfiguration {
             settings.maxResponseBytes());
     }
 
+    /**
+     * 带缓存的凭据提供者。
+     *
+     * <p>标 {@code @Primary}：它既是 {@link MerchantCredentialProvider} 的装饰器，
+     * 又比原始提供者更适合被各处注入（解密是慢操作、且要减少审计噪音）。
+     * 不标会导致容器里出现两个同类型 Bean，注入点直接启动失败。</p>
+     */
     @Bean
+    @org.springframework.context.annotation.Primary
     public WechatCredentialCache wechatCredentialCache(MerchantCredentialProvider provider,
                                                        WechatPaySettings settings, Clock clock) {
         return new WechatCredentialCache(provider, settings.credentialCacheTtl(), clock);

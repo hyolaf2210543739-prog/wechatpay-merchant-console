@@ -32,7 +32,7 @@
         <AmountText :cents="today.feeAmountCents" />
       </MetricCard>
       <MetricCard title="今日订单数" icon="order" tone="primary" :value="`${formatCount(today.orderCount)} 笔`"
-        :hint="`退款 ${formatCount(today.refundCount)} 笔 · 退款率 ${formatPercent(today.refundRate)}`" />
+        :hint="`退款 ${formatCount(today.refundCount)} 笔 · 退款率 ${today.refundRate}`" />
     </section>
 
     <!-- 待办告警 -->
@@ -107,9 +107,9 @@ import BaseChart from '@/components/BaseChart.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { fetchDashboard } from '@/api/reports'
 import { ApiError } from '@/api/http'
-import type { DashboardReport } from '@/api/types'
+import type { DashboardView } from '@/api/types'
 import { formatCents } from '@/utils/money'
-import { formatCount, formatPercent } from '@/utils/format'
+import { formatCount } from '@/utils/format'
 import type { EChartsOption } from '@/utils/echarts'
 
 const router = useRouter()
@@ -117,13 +117,13 @@ const loading = ref(false)
 const errorMessage = ref('')
 const isMock = import.meta.env.VITE_USE_MOCK === 'true'
 
-const EMPTY_REPORT: DashboardReport = {
+const EMPTY_REPORT: DashboardView = {
   today: {
     transactionAmountCents: 0,
     refundAmountCents: 0,
     netReceivedAmountCents: 0,
     feeAmountCents: 0,
-    refundRate: 0,
+    refundRate: '0.00%',
     orderCount: 0,
     refundCount: 0,
   },
@@ -132,7 +132,7 @@ const EMPTY_REPORT: DashboardReport = {
   alerts: { openDiffs: 0, stuckOrders: 0, certsExpiring: 0, pendingRefunds: 0 },
 }
 
-const report = ref<DashboardReport>(EMPTY_REPORT)
+const report = ref<DashboardView>(EMPTY_REPORT)
 const today = computed(() => report.value.today)
 const topMerchants = computed(() => report.value.topMerchants)
 

@@ -1,78 +1,90 @@
 import { get, patch, post } from './http'
 import { cleanParams } from './params'
 import type {
-  CursorPage,
-  Merchant,
-  MerchantCert,
-  MerchantCertCreatePayload,
-  MerchantCreatePayload,
-  MerchantDetail,
-  MerchantPatchPayload,
-  PlatformCert,
+  CertView,
+  CreateMerchantPayload,
+  ImportCertPayload,
+  MerchantStatus,
+  MerchantType,
+  MerchantView,
+  PlatformCertView,
+  SecretsStatus,
+  UpdateMerchantPayload,
 } from './types'
 
 export interface MerchantListQuery {
-  cursor?: string | null
-  limit?: number
-  status?: string
+  status?: MerchantStatus | ''
   keyword?: string
+  limit?: number
 }
 
-export async function listMerchants(query: MerchantListQuery = {}): Promise<CursorPage<Merchant>> {
-  return get<CursorPage<Merchant>>('/merchants', {
-    params: cleanParams({ ...query, limit: query.limit ?? 20 }),
+/** 注意：商户列表返回**纯数组**，不是游标分页 */
+export async function listMerchants(query: MerchantListQuery = {}): Promise<MerchantView[]> {
+  return get<MerchantView[]>('/merchants', {
+    params: cleanParams({ ...query, limit: query.limit ?? 100 }),
   })
 }
 
-/** 下拉选择用：取前 100 个启用的商户 */
-export async function listAllMerchants(keyword = ''): Promise<Merchant[]> {
-  const page = await listMerchants({ limit: 100, status: 'ENABLED', keyword })
-  return page.items
+export async function createMerchant(payload: CreateMerchantPayload): Promise<MerchantView> {
+  return post<MerchantView>('/merchants', payload)
 }
 
-export async function createMerchant(payload: MerchantCreatePayload): Promise<Merchant> {
-  return post<Merchant>('/merchants', payload)
+export async function getMerchant(id: number): Promise<MerchantView> {
+  return get<MerchantView>(`/merchants/${id}`)
 }
 
-export async function getMerchant(id: string): Promise<MerchantDetail> {
-  return get<MerchantDetail>(`/merchants/${encodeURIComponent(id)}`)
+export async function updateMerchant(id: number, payload: UpdateMerchantPayload): Promise<MerchantView> {
+  return patch<MerchantView>(`/merchants/${id}`, payload)
 }
 
-export async function patchMerchant(id: string, payload: MerchantPatchPayload): Promise<Merchant> {
-  return patch<Merchant>(`/merchants/${encodeURIComponent(id)}`, payload)
+export async function enableMerchant(id: number): Promise<MerchantView> {
+  return post<MerchantView>(`/merchants/${id}/enable`)
 }
 
-export async function enableMerchant(id: string): Promise<void> {
-  await post<void>(`/merchants/${encodeURIComponent(id)}/enable`)
+export async function disableMerchant(id: number, reason: string): Promise<MerchantView> {
+  return post<MerchantView>(`/merchants/${id}/disable`, { reason })
 }
 
-export async function disableMerchant(id: string, reason: string): Promise<void> {
-  await post<void>(`/merchants/${encodeURIComponent(id)}/disable`, { reason })
+export async function bindSubAppId(id: number, subAppId: string): Promise<MerchantView> {
+  return post<MerchantView>(`/merchants/${id}/sub-app-id`, { subAppId })
 }
 
-export async function bindSubAppId(id: string, subAppId: string): Promise<void> {
-  await post<void>(`/merchants/${encodeURIComponent(id)}/sub-app-id`, { subAppId })
+/* ---- 证书 ---- */
+
+export async function listMerchantCerts(id: number, includeRetired = false): Promise<CertView[]> {
+  return get<CertView[]>(`/merchants/${id}/certs`, { params: { includeRetired } })
 }
 
-export async function listMerchantCerts(id: string): Promise<MerchantCert[]> {
-  return get<MerchantCert[]>(`/merchants/${encodeURIComponent(id)}/certs`)
+export async function importMerchantCert(id: number, payload: ImportCertPayload): Promise<CertView> {
+  return post<CertView>(`/merchants/${id}/certs`, payload)
 }
 
-export async function createMerchantCert(
-  id: string,
-  payload: MerchantCertCreatePayload,
-): Promise<MerchantCert> {
-  return post<MerchantCert>(`/merchants/${encodeURIComponent(id)}/certs`, payload)
+export async function revokeCert(certId: number, reason: string): Promise<void> {
+  await post<void>(`/certs/${certId}/revoke`, { reason })
 }
 
-export async function rotateCert(certId: string): Promise<MerchantCert> {
-  return post<MerchantCert>(`/certs/${encodeURIComponent(certId)}/rotate`)
+export async function listPlatformCerts(): Promise<PlatformCertView[]> {
+  return get<PlatformCertView[]>('/platform-certs')
 }
 
-export async function revokeCert(certId: string, reason: string): Promise<void> {
-  await post<void>(`/certs/${encodeURIComponent(certId)}/revoke`, { reason })
+/** 立即刷新平台证书，返回刷新成功的商户数 */
+export async function refreshPlatformCerts(): Promise<number> {
+  return post<number>('/platform-certs/refresh')
 }
 
-export async function listPlatformCerts(): Promise<PlatformCert[]> {
-  return get<PlatformCert[]>('/platform-certs')
+/* ---- 商户密钥（APIv3 / AppSecret） ---- */
+
+export async function setApiV3Key(merchantId: number, secret: string): Promise<void> {
+  await post<void>(`/merchants/${merchantId}/api-v3-key`, { secret })
 }
+
+export async function setAppSecret(merchantId: number, secret: string): Promise<void> {
+  await post<void>(`/merchants/${merchantId}/app-secret`, { secret })
+}
+
+/** 只回答「配没配」，不会回显任何密钥内容 */
+export async function getSecretsStatus(merchantId: number): Promise<SecretsStatus> {
+  return get<SecretsStatus>(`/merchants/${merchantId}/secrets/status`)
+}
+
+export type { MerchantType }

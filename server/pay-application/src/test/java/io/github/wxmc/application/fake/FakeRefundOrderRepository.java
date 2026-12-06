@@ -27,6 +27,8 @@ public final class FakeRefundOrderRepository implements RefundOrderRepository {
     private final List<RefundAggregateRow> aggregateResult = new ArrayList<>();
     private final CallLog log;
     private long sequence;
+    /** 注入临时故障：验证"非状态机拒绝的异常必须保持 PENDING 等重试"。 */
+    public RuntimeException findError;
 
     public FakeRefundOrderRepository() {
         this(new CallLog());
@@ -83,6 +85,9 @@ public final class FakeRefundOrderRepository implements RefundOrderRepository {
 
     @Override
     public Optional<RefundOrder> findByOutRefundNo(String outRefundNo) {
+        if (findError != null) {
+            throw findError;
+        }
         Long id = idByOutRefundNo.get(outRefundNo);
         return id == null ? Optional.empty() : findById(id);
     }

@@ -103,7 +103,8 @@ public class GlobalExceptionHandler {
         java.util.Map.entry(ErrorCodes.DATA_SCOPE_DENIED, HttpStatus.FORBIDDEN),
         java.util.Map.entry(ErrorCodes.RATE_LIMITED, HttpStatus.TOO_MANY_REQUESTS),
         java.util.Map.entry(ErrorCodes.LOGIN_LOCKED, HttpStatus.TOO_MANY_REQUESTS),
-        java.util.Map.entry(ErrorCodes.MFA_INVALID, HttpStatus.TOO_MANY_REQUESTS),
+        // 动态码错误是认证失败，不是限流；前端据此区分"重试"与"重新登录"
+        java.util.Map.entry(ErrorCodes.MFA_INVALID, HttpStatus.UNAUTHORIZED),
         java.util.Map.entry(ErrorCodes.IDEMPOTENCY_CONFLICT, HttpStatus.CONFLICT),
         java.util.Map.entry(ErrorCodes.ORDER_ALREADY_PAID, HttpStatus.CONFLICT),
         java.util.Map.entry(ErrorCodes.ORDER_DUPLICATED, HttpStatus.CONFLICT),

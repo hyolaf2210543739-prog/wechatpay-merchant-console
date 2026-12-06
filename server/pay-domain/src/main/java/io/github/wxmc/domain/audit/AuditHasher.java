@@ -127,8 +127,15 @@ public final class AuditHasher {
         sb.append('"');
     }
 
+    /**
+     * 时间统一截断到毫秒再参与哈希。
+     *
+     * <p>审计表的时间列是 {@code DATETIME(3)/TIMESTAMP(3)}，只能存到毫秒；
+     * 若用 {@code Instant.now()} 的纳秒值参与哈希，写入时和回读时必然不同，
+     * 于是"链校验永远失败"——这正是本项目上线前被冒烟测试抓到的真实缺陷。</p>
+     */
     private static String formatInstant(Instant instant) {
-        return instant.toString();
+        return instant.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
     }
 
     public static String sha256Hex(String input) {

@@ -54,6 +54,7 @@ public class CallbackController {
         if (ack.accepted()) {
             return ResponseEntity.ok(ack);
         }
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ack);
+        // 验签失败 = 401（我们会重试也无用）；平台证书不可用 = 503（微信侧等一下再来更好）
+        return ResponseEntity.status(HttpStatus.valueOf(ack.httpStatus())).body(ack);
     }
 }

@@ -136,9 +136,10 @@ const auth = useAuthStore()
 const mockEnabled = import.meta.env.VITE_USE_MOCK === 'true'
 
 const demoAccounts = [
-  { username: 'admin', note: '超级管理员（需动态码 123456）' },
+  { username: 'admin', note: '超级管理员（动态码 123456）' },
   { username: 'finance01', note: '财务，可复核退款' },
-  { username: 'demo', note: '运营，只读为主' },
+  { username: 'auditor03', note: '审计，只读（动态码 123456）' },
+  { username: 'newbie', note: '新人，登录后强制改密' },
 ]
 
 const step = ref<'password' | 'mfa'>('password')
@@ -180,6 +181,11 @@ async function onSubmitPassword(): Promise<void> {
       mfaCode.value = ''
       return
     }
+    if (auth.mustChangePassword) {
+      ElMessage.warning('首次登录需先修改密码')
+      await router.replace({ name: 'change-password' })
+      return
+    }
     ElMessage.success('登录成功')
     await router.replace(redirectTarget.value)
   } catch (error) {
@@ -198,6 +204,11 @@ async function onSubmitMfa(): Promise<void> {
   loading.value = true
   try {
     await auth.verifyMfa(mfaCode.value)
+    if (auth.mustChangePassword) {
+      ElMessage.warning('首次登录需先修改密码')
+      await router.replace({ name: 'change-password' })
+      return
+    }
     ElMessage.success('验证通过，登录成功')
     await router.replace(redirectTarget.value)
   } catch (error) {

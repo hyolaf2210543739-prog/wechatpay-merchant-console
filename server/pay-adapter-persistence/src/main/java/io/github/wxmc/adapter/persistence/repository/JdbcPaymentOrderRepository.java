@@ -70,14 +70,15 @@ public class JdbcPaymentOrderRepository extends AbstractJdbcRepository implement
     /**
      * 乐观锁更新。
      *
-     * <p>只更新"状态机可能改变"的列：金额、费率、appid 等在建单后就是不可变的，
-     * 把它们排除在 UPDATE 之外，可以让"人工改单"这类高危操作在 SQL 层也没有后门。</p>
+     * <p>只更新"状态机可能改变"的列：金额、费率、appid、付款人 openid 在建单后都是不可变的，
+     * 把它们排除在 UPDATE 之外有两层好处：一是"人工改单"这类高危操作在 SQL 层没有后门；
+     * 二是密文字段不会被无意义地重新加密（每次加密都会换随机 DEK/IV，白白制造写入churn，
+     * 也让"密文指纹"失去可比性）。</p>
      */
     private static final String UPDATE_SQL = "UPDATE payment_order SET status = :status, "
         + "paid_amount = :paidAmount, refunded_amount = :refundedAmount, transaction_id = :transactionId, "
-        + "payer_open_id_cipher = :openIdCipher, prepay_id = :prepayId, paid_at = :paidAt, "
-        + "closed_at = :closedAt, close_reason = :closeReason, version = version + 1, updated_at = :updatedAt "
-        + "WHERE id = :id AND version = :expectedVersion";
+        + "prepay_id = :prepayId, paid_at = :paidAt, closed_at = :closedAt, close_reason = :closeReason, "
+        + "version = version + 1, updated_at = :updatedAt WHERE id = :id AND version = :expectedVersion";
 
     private static final String STATE_LOG_SQL = "INSERT INTO order_state_log (order_id, from_status, to_status, "
         + "event, source, detail, operator_id, trace_id, created_at) VALUES (:orderId, :fromStatus, :toStatus, "
@@ -142,7 +143,6 @@ public class JdbcPaymentOrderRepository extends AbstractJdbcRepository implement
             .addValue("paidAmount", order.paidAmount().cents())
             .addValue("refundedAmount", order.refundedAmount().cents())
             .addValue("transactionId", order.transactionId())
-            .addValue("openIdCipher", seal(order.payerOpenId()))
             .addValue("prepayId", order.prepayId())
             .addValue("paidAt", UtcTimes.toDb(order.paidAt()))
             .addValue("closedAt", UtcTimes.toDb(order.closedAt()))
@@ -188,7 +188,8 @@ public class JdbcPaymentOrderRepository extends AbstractJdbcRepository implement
             .addValue("source", transition.source().name())
             .addValue("detail", truncate(transition.detail(), 255))
             .addValue("operatorId", blankToNull(operatorId))
-            .addValue("traceId", blankToNull(traceId))
+            // trace_id 是 CHAR(32)：外部传入的链路号超长时截断而不是让一次状态迁移失败
+            .addValue("traceId", truncate(blankToNull(traceId), 32))
             .addValue("createdAt", UtcTimes.toDb(transition.occurredAt()));
         namedJdbc.update(STATE_LOG_SQL, params);
     }

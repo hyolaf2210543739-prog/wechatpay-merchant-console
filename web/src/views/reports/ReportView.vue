@@ -1,9 +1,9 @@
 <template>
   <div class="page">
-    <PageHeader title="报表中心" description="口径统一：交易额不扣退款，手续费逐笔计算，净入账 = 实收 − 手续费。">
+    <PageHeader title="报表中心" description="口径唯一：交易额不扣退款，手续费逐笔计算，净入账 = 实收 − 手续费。">
       <template #actions>
-        <el-button v-permission="'report:export'" :disabled="rows.length === 0" @click="onExport">
-          <AppIcon name="download" :size="15" style="margin-right: 5px" />导出 CSV
+        <el-button v-permission="'data:export'" :disabled="rows.length === 0" :loading="exporting" @click="onExport">
+          <AppIcon name="download" :size="15" style="margin-right: 5px" />服务端导出 CSV
         </el-button>
         <el-button :loading="loading" @click="load">
           <AppIcon name="refresh" :size="15" style="margin-right: 5px" />刷新
@@ -64,7 +64,7 @@
         title="退款率"
         icon="warning"
         tone="warning"
-        :value="formatPercent(totals.transactionAmountCents === 0 ? 0 : totals.refundAmountCents / totals.transactionAmountCents)"
+        :value="totalRefundRate"
         :hint="`${formatCount(totals.orderCount)} 笔交易 · ${formatCount(totals.refundCount)} 笔退款`"
       />
     </section>
@@ -86,9 +86,16 @@
         @row-click="drillDown"
       >
         <el-table-column prop="statDate" label="统计日期" width="120" fixed />
-        <el-table-column prop="merchantName" label="商户" min-width="170" show-overflow-tooltip />
-        <el-table-column label="门店" width="130">
-          <template #default="{ row }">{{ row.storeName ?? '—' }}</template>
+        <el-table-column label="商户" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ nameOf(row.merchantId) }}</template>
+        </el-table-column>
+        <el-table-column label="商户 ID" width="100">
+          <template #default="{ row }"><span class="mono">{{ row.merchantId }}</span></template>
+        </el-table-column>
+        <el-table-column label="门店 ID" width="100">
+          <template #default="{ row }">
+            <span class="mono">{{ row.storeId ?? '—' }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="交易金额" width="130" align="right" class-name="num-cell">
           <template #default="{ row }"><AmountText :cents="row.transactionAmountCents" /></template>
@@ -112,7 +119,9 @@
           <template #default="{ row }">{{ formatCount(row.refundCount) }}</template>
         </el-table-column>
         <el-table-column label="退款率" width="100" align="right" class-name="num-cell">
-          <template #default="{ row }">{{ formatPercent(row.refundRate) }}</template>
+          <template #default="{ row }">
+            <span class="mono">{{ row.refundRate }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="下钻" width="90" fixed="right">
           <template #default="{ row }">
@@ -126,17 +135,18 @@
     </section>
 
     <section class="card">
-      <div class="card__title">报表口径说明 <small>代码里只有一处实现，报表/看板共用</small></div>
+      <div class="card__title">报表口径说明 <small>后端唯一实现，看板与报表共用</small></div>
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="交易金额">统计周期内状态进入 PAID 的订单金额合计，不扣退款</el-descriptions-item>
         <el-descriptions-item label="退款金额">统计周期内退款成功的金额合计</el-descriptions-item>
         <el-descriptions-item label="实收金额">交易金额 − 退款金额</el-descriptions-item>
         <el-descriptions-item label="手续费">按商户费率逐笔计算后求和，不用总额乘费率</el-descriptions-item>
         <el-descriptions-item label="净入账">实收金额 − 手续费</el-descriptions-item>
-        <el-descriptions-item label="退款率">退款金额 ÷ 交易金额</el-descriptions-item>
+        <el-descriptions-item label="退款率">退款金额 ÷ 交易金额（后端格式化为百分比字符串）</el-descriptions-item>
         <el-descriptions-item label="统计时区">统一 Asia/Shanghai</el-descriptions-item>
         <el-descriptions-item label="门店业绩">按订单归属门店统计，跨店订单唯一归属不重复计</el-descriptions-item>
       </el-descriptions>
+      <p class="text-secondary conventions-hint">{{ conventions }}</p>
     </section>
   </div>
 </template>
@@ -151,39 +161,49 @@ import MetricCard from '@/components/MetricCard.vue'
 import AmountText from '@/components/AmountText.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useMerchantOptions } from '@/composables/useMerchantOptions'
-import { fetchDailyReport } from '@/api/reports'
+import { exportDailyReport, fetchDailyReport } from '@/api/reports'
+import { fetchSystemConfig } from '@/api/system'
 import { ApiError } from '@/api/http'
-import type { DailyReportRow } from '@/api/types'
-import { dateRangeToIso, daysAgoString, todayString } from '@/utils/datetime'
-import { formatCount, formatPercent } from '@/utils/format'
-import { centsToDecimalString, sumCents } from '@/utils/money'
-import { exportCsv } from '@/utils/download'
+import type { DailyRow } from '@/api/types'
+import { daysAgoString, todayString } from '@/utils/datetime'
+import { formatCount } from '@/utils/format'
+import { saveBlob } from '@/utils/download'
 
 const router = useRouter()
-const { merchants, ensureLoaded } = useMerchantOptions()
+const { merchants, ensureLoaded, nameOf } = useMerchantOptions()
 
 type Granularity = 'day' | 'week' | 'month'
 
 const granularity = ref<Granularity>('day')
 const dateRange = ref<[string, string]>([daysAgoString(6), todayString()])
-const merchantId = ref('')
+const merchantId = ref<number | null>(null)
 const loading = ref(false)
+const exporting = ref(false)
 const errorMessage = ref('')
+const conventions = ref('')
 
-interface RowWithKey extends DailyReportRow {
+interface RowWithKey extends DailyRow {
   rowKey: string
 }
 
 const rows = ref<RowWithKey[]>([])
 
 const totals = computed(() => ({
-  transactionAmountCents: sumCents(rows.value.map((row) => row.transactionAmountCents)),
-  refundAmountCents: sumCents(rows.value.map((row) => row.refundAmountCents)),
-  feeAmountCents: sumCents(rows.value.map((row) => row.feeAmountCents)),
-  netReceivedAmountCents: sumCents(rows.value.map((row) => row.netReceivedAmountCents)),
+  transactionAmountCents: rows.value.reduce((sum, row) => sum + row.transactionAmountCents, 0),
+  refundAmountCents: rows.value.reduce((sum, row) => sum + row.refundAmountCents, 0),
+  feeAmountCents: rows.value.reduce((sum, row) => sum + row.feeAmountCents, 0),
+  netReceivedAmountCents: rows.value.reduce((sum, row) => sum + row.netReceivedAmountCents, 0),
   orderCount: rows.value.reduce((sum, row) => sum + row.orderCount, 0),
   refundCount: rows.value.reduce((sum, row) => sum + row.refundCount, 0),
 }))
+
+/** 合计退款率：先加总再算比率，避免各行百分比相加的偏差 */
+const totalRefundRate = computed(() => {
+  const denominator = totals.value.transactionAmountCents
+  if (denominator === 0) return '0.00%'
+  const bp = Math.round((totals.value.refundAmountCents * 10000) / denominator)
+  return `${Math.trunc(bp / 100)}.${String(Math.abs(bp % 100)).padStart(2, '0')}%`
+})
 
 function onGranularityChange(): void {
   const days = granularity.value === 'day' ? 6 : granularity.value === 'week' ? 29 : 89
@@ -192,15 +212,14 @@ function onGranularityChange(): void {
 }
 
 async function load(): Promise<void> {
+  if (!dateRange.value || dateRange.value.length !== 2) return
   loading.value = true
   errorMessage.value = ''
   try {
-    const range = dateRangeToIso(dateRange.value)
     const data = await fetchDailyReport({
-      from: range.from,
-      to: range.to,
-      merchantId: merchantId.value || undefined,
-      granularity: granularity.value,
+      from: dateRange.value[0],
+      to: dateRange.value[1],
+      merchantId: merchantId.value ?? undefined,
     })
     rows.value = data.map((row) => ({
       ...row,
@@ -215,50 +234,39 @@ async function load(): Promise<void> {
 }
 
 /** 下钻：带上维度与日期跳到订单明细，保证「报表 → 明细 → 对账单」链路可走通 */
-function drillDown(row: DailyReportRow): void {
+function drillDown(row: DailyRow): void {
   const query: Record<string, string> = { from: row.statDate, to: row.statDate, merchantId: row.merchantId }
-  if (row.storeId) query.storeId = row.storeId
+  if (row.storeId) query.storeId = String(row.storeId)
   void router.push({ name: 'orders', query })
 }
 
-function onExport(): void {
-  const headers = [
-    '统计日期',
-    '商户ID',
-    '商户名称',
-    '门店ID',
-    '门店名称',
-    '交易金额(分)',
-    '退款金额(分)',
-    '手续费(分)',
-    '净入账(分)',
-    '净结算(分)',
-    '交易笔数',
-    '退款笔数',
-    '退款率',
-  ]
-  const data = rows.value.map((row) => [
-    row.statDate,
-    row.merchantId,
-    row.merchantName,
-    row.storeId ?? '',
-    row.storeName ?? '',
-    centsToDecimalString(row.transactionAmountCents),
-    centsToDecimalString(row.refundAmountCents),
-    centsToDecimalString(row.feeAmountCents),
-    centsToDecimalString(row.netReceivedAmountCents),
-    centsToDecimalString(row.netSettlementAmountCents),
-    row.orderCount,
-    row.refundCount,
-    `${(row.refundRate * 100).toFixed(2)}%`,
-  ])
-  exportCsv(`report-${dateRange.value[0]}_${dateRange.value[1]}.csv`, headers, data)
-  ElMessage.success(`已导出 ${rows.value.length} 行`)
+/** 导出走后端 /reports/daily/export，避免前端二次实现口径 */
+async function onExport(): Promise<void> {
+  if (!dateRange.value) return
+  exporting.value = true
+  try {
+    const { blob, filename } = await exportDailyReport({
+      from: dateRange.value[0],
+      to: dateRange.value[1],
+      merchantId: merchantId.value ?? undefined,
+    })
+    saveBlob(blob, filename ?? `daily-${dateRange.value[0]}_${dateRange.value[1]}.csv`)
+    ElMessage.success('导出已开始下载')
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '导出失败')
+  } finally {
+    exporting.value = false
+  }
 }
 
 onMounted(async () => {
-  await ensureLoaded()
-  await load()
+  await Promise.all([ensureLoaded(), load()])
+  try {
+    const config = await fetchSystemConfig()
+    conventions.value = `系统约定：${config.conventions}`
+  } catch {
+    conventions.value = ''
+  }
 })
 </script>
 
@@ -297,6 +305,12 @@ onMounted(async () => {
 
 .card--flush :deep(.el-table__row) {
   cursor: pointer;
+}
+
+.conventions-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
 }
 
 @media (max-width: 1280px) {

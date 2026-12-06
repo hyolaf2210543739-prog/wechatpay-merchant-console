@@ -34,10 +34,13 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 演示账号（Mock 模式）：`admin` / `demo123456`（需动态码 `123456`）、`finance01`、`demo`。
 细节见 [`web/README.md`](web/README.md)（前端）与 [`docs/deployment.md`](docs/deployment.md)（部署）。
 
-> **诚实声明**：第 3 行「后端 dev 档」目前**还不能完整启动**——`BillStorage`、`EventQueue`、`IdempotencyStore`、
-> `LiveMetricsCache`、`LoginAttemptStore`、`PlatformCertPort`、`SessionRepository` 七个应用端口尚无实现，
-> 微信适配层也还没做 Spring 装配；`deploy/docker-compose.yml` 与 `deploy/.env.example` 尚未提交。
-> 缺口清单与修复顺序见 [部署手册的「已知缺口」](docs/deployment.md#已知缺口必须知道才能跑起来)。
+> **诚实声明**：第 3 行「后端 dev 档」目前**跑不起来**，原因不是业务代码，而是三件收尾工作没做完：
+> ① `application-dev.yml` 引用的 `classpath:db/test/h2-schema.sql` 与 `h2-demo-data.sql` 只存在于
+> `pay-adapter-persistence/src/test/resources`（且后者**根本不存在**），运行时类路径找不到；
+> ② `deploy/docker-compose.yml`、`deploy/.env.example`、`deploy/nginx.conf` 尚未提交；
+> ③ 强制 MFA 闸门 `MfaGateFilter` 已实现但**未注册到过滤器链**（管理员目前可以不绑 MFA）。
+> 用 MySQL 起服务端则不受 ① 影响。完整缺口清单见
+> [部署手册的「已知缺口」](docs/deployment.md#8-已知缺口必须知道才能跑起来)。
 > 前端 Mock 档不受影响，可以完整浏览全部页面。
 
 ---
@@ -52,21 +55,22 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 |---|---|---|---|
 | 商户接入 | 多商户号/子商户/服务商建档、启停用、费率、`sub_appid` 绑定校验 | ✅ | `MerchantController` + 领域聚合 `Merchant` |
 | 商户接入 | 证书与私钥信封加密托管（AES-256-GCM + KEK 多版本） | ✅ | `EnvelopeCipher`、`CertApplicationService` |
-| 商户接入 | 平台证书新旧并存验签 + 未命中强刷（含 30s 退避） | ⚠️ | `PlatformCertManager` 已实现内存态；`platform_cert` 表与 `PlatformCertPort` 尚未接上 |
+| 商户接入 | APIv3 密钥 / 小程序 AppSecret 独立托管（与证书生命周期解耦） | ✅ | `V4__merchant_secrets.sql`、`MerchantSecretApplicationService` |
+| 商户接入 | 平台证书新旧并存验签 + 未命中强刷（含 30s 退避）+ 只读/强刷接口 | ✅ | `PlatformCertManager`、`PlatformCertPort`（`GET /api/v1/platform-certs`） |
 | 订单中心 | 下单（先本地后渠道）、重拉支付、主动查单、关单、查询 | ✅ | `OrderApplicationService` |
 | 订单中心 | 退款（部分/多次）、在途扣减、可退余额、行锁 | ✅ | `RefundApplicationService` |
 | 订单中心 | 大额/非工作时间双人复核（发起与复核拆成两个权限点） | ✅ | `RiskControlService`、`refund:create` / `refund:approve` |
-| 回调网关 | 验签 → 时间戳窗口 → 解密 → 幂等落库 → 立即 200 → 异步处理 | ✅ | `CallbackController`、`WechatNotifyVerifier` |
-| 对账中心 | T+1 下载交易/退款/资金三类账单、完整性校验、原文件 SHA256 留存 | ⚠️ | 三类账单均下载；**资金账单只做完整性校验与留存**，手续费差异核算未开 |
+| 回调网关 | 验签 → 时间戳窗口 → 解密 → 幂等落库 → 立即 200 → 异步处理 | ✅ | `CallbackController`、`WechatNotifyVerifier`、`EventQueue`（Redis / 内存双实现） |
+| 对账中心 | T+1 下载交易/退款/资金三类账单、完整性校验、原文件 SHA256 留存 | ⚠️ | 三类账单均下载与留存（`LocalFileBillStorage`）；**资金账单只做完整性校验**，手续费差异核算未开 |
 | 对账中心 | 三方比对 + D01~D07 差异分类 + 人工处理留痕 + CSV 报告 | ✅ | `ReconcileEngine`、`ReconcileDiffAction` |
-| 数据看板 | 今日指标、趋势、商户 Top5、待办告警（非零即展示） | ⚠️ | 页面与接口已实现；当日指标依赖 Redis 累加器 `LiveMetricsCache`（尚无实现，当前为空/零） |
+| 数据看板 | 今日指标、趋势、商户 Top5、待办告警（非零即展示） | ✅ | `ReportApplicationService`、`LiveMetricsCache`（Redis / 内存） |
 | 权限审计 | RBAC 15 个权限点 + 数据范围（ALL/MERCHANT/STORE）+ 全量审计 | ✅ | `Permission`、`DataScope`、`AuditService` |
 | 权限审计 | 审计哈希链（自实现 canonical JSON）+ 每日校验 + 断链 P0 | ✅ | `AuditHasher`、`audit_chain_head` 单行锁 |
-| 一致性四道闸 | 唯一索引 / 回调幂等 / 主动查单 / 日终对账 | ✅ | 见 [对账与审计设计](docs/audit.md#四道闸实现位置) |
+| 一致性四道闸 | 唯一索引 / 回调幂等 / 主动查单 / 日终对账 | ✅ | 见 [对账与审计设计](docs/audit.md#5-一致性四道闸实现位置) |
 | 管理端前端 | 15 个路由页面、按钮级权限、游标分页、虚拟滚动、CSV 导出防公式注入 | ✅ | `web/`（Vue 3 + TS + Element Plus） |
+| 小程序端 | 后台为小程序提供的 6 个能力（登录、预检、统一下单、结果查询、门店列表、订阅模板） | ✅ | `MiniProgramController`（`/api/v1/public/**`，独立 2h 令牌，与管理端权限完全隔离） |
 | 部署 | `docker compose up -d` 一键起全栈 | ⬜ | `deploy/` 目录当前为空 |
 | 压测 | 达到 [性能与容量](docs/performance.md) 中的 SLO | ⬜ | 尚未执行，见性能文档「已知未完成」 |
-| 小程序端 | 后台为小程序提供的 6 个能力（统一下单、结果查询、身份、可支付性预检、门店列表、订阅消息模板） | ⬜ | 表 `mp_user` 已建，接口未实现，见 [小程序接入指南](docs/miniprogram.md#6-后台应向小程序提供的-6-个能力当前状态) |
 
 ### P1 · 二期（规划）
 
@@ -91,7 +95,7 @@ flowchart TD
     subgraph Client["接入层"]
         NG["Nginx<br/>TLS 终结 / 静态资源 / 限流"]
         WEB["管理端前端<br/>web/ Vue3 + TS"]
-        MP["小程序端<br/>（待实现，P0 缺口）"]
+        MP["小程序端<br/>/api/v1/public/**（2h 独立令牌）"]
     end
 
     subgraph App["应用（无状态，可水平扩容）"]
@@ -211,7 +215,7 @@ flowchart TD
 | M5 P2 | 多渠道、电子发票、移动端、SaaS 多租户 | ⬜ |
 
 尚未完成、且必须在发版前补上的硬项：一键部署脚本、全链路压测、真机（iOS/Android）支付联调、备份恢复演练。
-逐条列在 [性能文档](docs/performance.md#已知未完成的压测) 与 [部署文档](docs/deployment.md#已知缺口必须知道才能跑起来)。
+逐条列在 [性能文档](docs/performance.md#6-已知未完成的压测诚实清单) 与 [部署文档](docs/deployment.md#8-已知缺口必须知道才能跑起来)。
 
 ---
 

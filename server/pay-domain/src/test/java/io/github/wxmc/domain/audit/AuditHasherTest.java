@@ -88,6 +88,19 @@ class AuditHasherTest {
     }
 
     @Test
+    @DisplayName("时间截断到毫秒：纳秒差异不会让哈希变化（DATETIME(3) 存不下纳秒）")
+    void nanosecondPrecisionDoesNotBreakHash() {
+        Instant base = Instant.parse("2026-12-06T03:00:00.123Z");
+        AuditRecord first = new AuditRecord(1L, "t", AuditRecord.ActorType.USER, "u", AuditAction.LOGIN,
+            "USER", "1", null, null, null, null, AuditResult.SUCCESS, base, null, "hash");
+        AuditRecord withNanos = new AuditRecord(1L, "t", AuditRecord.ActorType.USER, "u", AuditAction.LOGIN,
+            "USER", "1", null, null, null, null, AuditResult.SUCCESS,
+            base.plusNanos(987_654), null, "hash");
+        assertThat(AuditHasher.canonicalJson(first)).isEqualTo(AuditHasher.canonicalJson(withNanos));
+        assertThat(AuditHasher.computeHash(null, first)).isEqualTo(AuditHasher.computeHash(null, withNanos));
+    }
+
+    @Test
     @DisplayName("长链（1000 条）自校验通过，性能可接受")
     void longChainVerifies() {
         List<AuditRecord> records = new ArrayList<>();

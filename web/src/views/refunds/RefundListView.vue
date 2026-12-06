@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <PageHeader title="退款管理" description="部分退款、多次退款；大额（> 5,000 元）需双人复核。">
+    <PageHeader title="退款管理" description="部分退款、多次退款；大额（> 5,000 元）需另一位财务复核。">
       <template #actions>
         <el-button :loading="loading" @click="reload">
           <AppIcon name="refresh" :size="15" style="margin-right: 5px" />刷新
@@ -14,13 +14,13 @@
       type="info"
       :closable="false"
       show-icon
-      title="复核规则：单笔退款 ≥ 5,000 元需另一位财务审批；同一订单 24 小时内退款超过 3 次会被拦截并告警。"
+      title="复核规则：单笔退款 ≥ 5,000 元进入「已创建（待复核）」状态，需另一位财务审批；发起人不能自审自批。"
     />
 
     <section class="card">
       <el-form class="filter-bar" @submit.prevent="reload">
         <el-form-item label="退款状态">
-          <el-select v-model="filters.status" placeholder="全部状态" clearable style="width: 150px">
+          <el-select v-model="filters.status" multiple collapse-tags placeholder="全部状态" style="width: 200px">
             <el-option v-for="item in REFUND_STATUS_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
@@ -33,7 +33,7 @@
           <el-input v-model="filters.outRefundNo" placeholder="模糊匹配" clearable style="width: 170px" />
         </el-form-item>
         <el-form-item label="原订单号">
-          <el-input v-model="filters.outTradeNo" placeholder="模糊匹配" clearable style="width: 170px" />
+          <el-input v-model="filters.outTradeNo" placeholder="模糊匹配" clearable style="width: 180px" />
         </el-form-item>
         <el-form-item label="申请时间">
           <el-date-picker
@@ -55,7 +55,7 @@
 
     <section class="card card--flush">
       <el-table v-loading="loading" :data="items" row-key="outRefundNo" stripe style="width: 100%">
-        <el-table-column prop="outRefundNo" label="退款单号" width="200">
+        <el-table-column prop="outRefundNo" label="退款单号" width="210">
           <template #default="{ row }"><span class="mono">{{ row.outRefundNo }}</span></template>
         </el-table-column>
         <el-table-column prop="outTradeNo" label="原订单号" width="190">
@@ -65,7 +65,6 @@
             </el-link>
           </template>
         </el-table-column>
-        <el-table-column prop="merchantName" label="商户" min-width="160" show-overflow-tooltip />
         <el-table-column label="退款金额" width="130" align="right" class-name="num-cell">
           <template #default="{ row }">
             <AmountText :cents="row.amountCents" />
@@ -80,8 +79,18 @@
             <span v-else class="text-secondary">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="reason" label="退款原因" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="createdBy" label="发起人" width="110" />
+        <el-table-column prop="reason" label="退款原因" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.reason ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="operatorId" label="发起人" width="100">
+          <template #default="{ row }"><span class="mono">{{ row.operatorId ?? '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="失败码" width="130">
+          <template #default="{ row }">
+            <span v-if="row.failureCode" class="text-danger mono">{{ row.failureCode }}</span>
+            <span v-else class="text-secondary">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="申请时间" width="170">
           <template #default="{ row }">
             <span class="text-secondary">{{ formatDateTime(row.createdAt) }}</span>
@@ -90,7 +99,7 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="row.status === 'PENDING_APPROVAL'"
+              v-if="needsApproval(row)"
               v-permission="'refund:approve'"
               link
               type="primary"
@@ -100,7 +109,7 @@
               复核
             </el-button>
             <el-button
-              v-permission="'refund:query'"
+              v-permission="'refund:create'"
               link
               type="primary"
               size="small"
@@ -140,7 +149,7 @@ import { useCursorPagination } from '@/composables/useCursorPagination'
 import { useMerchantOptions } from '@/composables/useMerchantOptions'
 import { listRefunds, queryRefund } from '@/api/refunds'
 import { ApiError } from '@/api/http'
-import type { RefundListQuery, RefundSummary } from '@/api/types'
+import type { RefundListQuery, RefundView } from '@/api/types'
 import { REFUND_STATUS_OPTIONS } from '@/utils/dict'
 import { dateRangeToIso, formatDateTime } from '@/utils/datetime'
 
@@ -149,8 +158,8 @@ const router = useRouter()
 const { merchants, ensureLoaded } = useMerchantOptions()
 
 const filters = reactive({
-  status: typeof route.query.status === 'string' ? route.query.status : '',
-  merchantId: '',
+  status: [] as string[],
+  merchantId: null as number | null,
   outRefundNo: '',
   outTradeNo: '',
   dateRange: null as [string, string] | null,
@@ -159,8 +168,8 @@ const filters = reactive({
 function buildQuery(): RefundListQuery {
   const range = dateRangeToIso(filters.dateRange)
   return {
-    status: filters.status as RefundListQuery['status'],
-    merchantId: filters.merchantId,
+    status: filters.status,
+    merchantId: filters.merchantId ?? undefined,
     outRefundNo: filters.outRefundNo.trim(),
     outTradeNo: filters.outTradeNo.trim(),
     from: range.from,
@@ -169,15 +178,20 @@ function buildQuery(): RefundListQuery {
 }
 
 const { items, loading, loadingMore, hasMore, errorMessage, loadFirstPage, loadMore } =
-  useCursorPagination<RefundSummary>((cursor, limit) => listRefunds({ ...buildQuery(), cursor, limit }))
+  useCursorPagination<RefundView>((cursor, limit) => listRefunds({ ...buildQuery(), cursor, limit }))
+
+/** 待复核：大额退款停留在 CREATED 状态等另一位财务审批 */
+function needsApproval(row: RefundView): boolean {
+  return row.status === 'CREATED' && row.requiresApproval
+}
 
 function reload(): void {
   void loadFirstPage()
 }
 
 function reset(): void {
-  filters.status = ''
-  filters.merchantId = ''
+  filters.status = []
+  filters.merchantId = null
   filters.outRefundNo = ''
   filters.outTradeNo = ''
   filters.dateRange = null
@@ -190,9 +204,9 @@ function goOrder(outTradeNo: string): void {
 
 /* ---- 复核 ---- */
 const reviewVisible = ref(false)
-const reviewTarget = ref<RefundSummary | null>(null)
+const reviewTarget = ref<RefundView | null>(null)
 
-function openReview(row: RefundSummary): void {
+function openReview(row: RefundView): void {
   reviewTarget.value = row
   reviewVisible.value = true
 }
@@ -201,10 +215,10 @@ function onApproved(): void {
   reload()
 }
 
-async function onQuery(row: RefundSummary): Promise<void> {
+async function onQuery(row: RefundView): Promise<void> {
   try {
-    const result = await queryRefund(row.outRefundNo)
-    ElMessage.success(result.message)
+    const updated = await queryRefund(row.outRefundNo)
+    ElMessage.success(`渠道返回状态：${updated.status}`)
     reload()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '查询退款失败')
@@ -213,6 +227,8 @@ async function onQuery(row: RefundSummary): Promise<void> {
 
 onMounted(async () => {
   await ensureLoaded()
+  const status = route.query.status
+  if (typeof status === 'string' && status !== '') filters.status = status.split(',')
   await loadFirstPage()
 })
 </script>

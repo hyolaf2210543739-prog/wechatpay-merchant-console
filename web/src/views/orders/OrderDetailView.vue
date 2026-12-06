@@ -10,7 +10,7 @@
       </template>
       <template #actions>
         <el-button
-          v-permission="'order:query'"
+          v-permission="'order:read'"
           :disabled="!order"
           :loading="querying"
           @click="onQueryChannel"
@@ -25,7 +25,15 @@
         >
           <AppIcon name="refund" :size="15" style="margin-right: 5px" />发起退款
         </el-button>
-        <el-button v-permission="'order:close'" type="danger" plain :disabled="!canClose" @click="openCloseDialog">
+        <el-button
+          v-permission="'order:fix'"
+          :disabled="!canReprepay"
+          :loading="reprepaying"
+          @click="onReprepay"
+        >
+          重新发起支付
+        </el-button>
+        <el-button v-permission="'order:fix'" type="danger" plain :disabled="!canClose" @click="openCloseDialog">
           关闭订单
         </el-button>
       </template>
@@ -38,22 +46,10 @@
     <template v-if="order">
       <!-- 可核对性徽标 -->
       <section class="card trace-card">
-        <DataSourceBadge
-          :sources="order.dataSource"
-          :reconcile-status="order.reconcileStatus"
-          :batch-id="order.reconcileBatchId"
-        />
-        <div class="trace-card__right">
-          <el-button
-            v-if="order.reconcileBatchId"
-            link
-            type="primary"
-            @click="goBatch"
-          >
-            查看对账批次 {{ order.reconcileBatchId }}
-          </el-button>
-          <span class="text-secondary">对账口径：T+1 账单全量比对</span>
-        </div>
+        <DataSourceBadge :sources="dataSources" />
+        <span class="text-secondary trace-card__note">
+          时间线来源字段取自后端 stateLogs.source，可与渠道回调日志逐条对齐
+        </span>
       </section>
 
       <div class="detail-grid">
@@ -63,25 +59,28 @@
           <div class="amount-hero">
             <div class="amount-hero__label">订单金额</div>
             <div class="amount-hero__value">
-              <AmountText :cents="order.amounts.totalCents" strong />
+              <AmountText :cents="order.amountCents" strong />
             </div>
           </div>
           <el-descriptions :column="1" border size="small" class="amount-desc">
             <el-descriptions-item label="用户实付">
-              <AmountText :cents="order.amounts.paidCents" />
+              <AmountText :cents="order.paidAmountCents" />
             </el-descriptions-item>
             <el-descriptions-item label="已退金额">
-              <AmountText :cents="order.amounts.refundedCents" />
+              <AmountText :cents="order.refundedAmountCents" />
             </el-descriptions-item>
             <el-descriptions-item label="手续费">
-              <AmountText :cents="order.amounts.feeCents" />
-              <span class="text-secondary fee-hint">（按商户费率逐笔计算）</span>
+              <AmountText :cents="order.feeAmountCents" />
+              <span class="text-secondary fee-hint">（费率 {{ (order.feeRateBp / 100).toFixed(2) }}%，逐笔计算）</span>
             </el-descriptions-item>
             <el-descriptions-item label="净入账">
-              <AmountText :cents="order.amounts.netCents" strong />
+              <AmountText :cents="netReceivedCents" strong />
             </el-descriptions-item>
             <el-descriptions-item label="可退余额">
-              <AmountText :cents="refundableCents" />
+              <AmountText :cents="order.refundableAmountCents" />
+              <el-tag v-if="!order.refundable" size="small" type="info" effect="plain" style="margin-left: 6px">
+                当前不可退
+              </el-tag>
             </el-descriptions-item>
           </el-descriptions>
         </section>
@@ -97,21 +96,33 @@
               <span class="mono">{{ order.transactionId ?? '—' }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="商户">
-              <el-link type="primary" @click="goMerchant">{{ order.merchantName }}</el-link>
+              <el-link type="primary" @click="goMerchant">{{ nameOf(order.merchantId) }}</el-link>
             </el-descriptions-item>
-            <el-descriptions-item label="门店">{{ order.storeName ?? '—' }}</el-descriptions-item>
-            <el-descriptions-item label="支付方式">
-              {{ labelOf('payMethod', order.payMethod) }}
+            <el-descriptions-item label="商户 ID">
+              <span class="mono">{{ order.merchantId }}</span>
             </el-descriptions-item>
-            <el-descriptions-item label="商品描述">{{ order.description }}</el-descriptions-item>
+            <el-descriptions-item label="渠道 / 支付方式">
+              {{ order.channel }} / {{ labelOf('payMethod', order.payMethod) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="门店 ID">
+              <span class="mono">{{ order.storeId ?? '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="AppID">
+              <span class="mono">{{ order.appId ?? '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="子商户 AppID">
+              <span class="mono">{{ order.subAppId ?? '—' }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="商品描述">{{ order.description ?? '—' }}</el-descriptions-item>
+            <el-descriptions-item label="付款人 openid">
+              <span class="mono">{{ order.payerOpenIdMasked ?? '—' }}</span>
+            </el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatDateTime(order.createdAt) }}</el-descriptions-item>
             <el-descriptions-item label="支付时间">{{ formatDateTime(order.paidAt) }}</el-descriptions-item>
             <el-descriptions-item label="超时时间">{{ formatDateTime(order.expireAt) }}</el-descriptions-item>
-            <el-descriptions-item label="付款人 openid">
-              <span class="mono">{{ maskMiddle(order.payerOpenId, 6, 4) }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="order.closedReason" label="关单原因" :span="2">
-              {{ order.closedReason }}
+            <el-descriptions-item label="关单时间">{{ formatDateTime(order.closedAt) }}</el-descriptions-item>
+            <el-descriptions-item v-if="order.closeReason" label="关单原因" :span="2">
+              {{ order.closeReason }}
             </el-descriptions-item>
           </el-descriptions>
         </section>
@@ -121,11 +132,12 @@
         <!-- 状态时间线 -->
         <section class="card">
           <div class="card__title">状态时间线 <small>每次变更的触发来源可追溯</small></div>
-          <el-timeline>
+          <el-empty v-if="order.stateLogs.length === 0" description="暂无状态变更记录" :image-size="60" />
+          <el-timeline v-else>
             <el-timeline-item
-              v-for="log in order.stateLogs"
-              :key="log.id"
-              :timestamp="formatDateTime(log.createdAt)"
+              v-for="(log, index) in order.stateLogs"
+              :key="`${log.occurredAt}-${index}`"
+              :timestamp="formatDateTime(log.occurredAt)"
               placement="top"
               :type="timelineType(log.toStatus)"
               :hollow="log.source !== 'CALLBACK'"
@@ -133,12 +145,14 @@
               <div class="timeline-item">
                 <div class="timeline-item__head">
                   <StatusTag kind="orderStatus" :status="log.toStatus" />
-                  <el-tag size="small" effect="plain" :type="dictOf('stateSource', log.source).effect">
-                    来源：{{ dictOf('stateSource', log.source).label }}
+                  <el-tag size="small" effect="plain" type="info">
+                    {{ labelOf('orderEvent', log.event) }}
                   </el-tag>
-                  <span class="text-secondary">操作人：{{ log.operator }}</span>
+                  <el-tag size="small" effect="plain" :type="dictOf('orderSource', log.source).effect">
+                    来源：{{ log.sourceLabel }}
+                  </el-tag>
                 </div>
-                <p class="timeline-item__remark">{{ log.remark ?? '—' }}</p>
+                <p class="timeline-item__remark">{{ log.detail ?? '—' }}</p>
               </div>
             </el-timeline-item>
           </el-timeline>
@@ -158,16 +172,14 @@
             </div>
             <div class="refund-item__row refund-item__row--sub">
               <StatusTag kind="refundStatus" :status="refund.status" />
-              <span class="text-secondary">{{ refund.reason }}</span>
+              <el-tag v-if="refund.requiresApproval" size="small" type="warning" effect="plain">大额需复核</el-tag>
+              <span class="text-secondary">{{ refund.reason ?? '—' }}</span>
               <span class="text-secondary">{{ formatDateTime(refund.createdAt) }}</span>
             </div>
+            <div v-if="refund.failureCode" class="refund-item__row refund-item__row--sub text-danger">
+              失败码：{{ refund.failureCode }}
+            </div>
           </div>
-
-          <el-collapse v-if="order.channelRawPayload" class="raw-collapse">
-            <el-collapse-item title="渠道原始报文（已脱敏）" name="raw">
-              <pre class="raw-payload">{{ order.channelRawPayload }}</pre>
-            </el-collapse-item>
-          </el-collapse>
         </section>
       </div>
     </template>
@@ -208,7 +220,7 @@
             <template #prefix>¥</template>
           </el-input>
           <div class="text-secondary" style="font-size: 12px">
-            当前可退：{{ formatCents(refundableCents) }}
+            当前可退：{{ formatCents(order?.refundableAmountCents ?? 0) }}
             <el-button link type="primary" size="small" @click="fillFullRefund">全额退款</el-button>
           </div>
         </el-form-item>
@@ -233,39 +245,47 @@ import AppIcon from '@/components/AppIcon.vue'
 import AmountText from '@/components/AmountText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import DataSourceBadge from '@/components/DataSourceBadge.vue'
-import { closeOrder, getOrderDetail, queryOrder } from '@/api/orders'
+import { useMerchantOptions } from '@/composables/useMerchantOptions'
+import { closeOrder, getOrderDetail, queryOrder, reprepayOrder } from '@/api/orders'
 import { createRefund } from '@/api/refunds'
 import { ApiError } from '@/api/http'
-import type { OrderDetail, OrderStatus } from '@/api/types'
+import type { OrderSource, OrderStatus, OrderView } from '@/api/types'
 import { dictOf, labelOf } from '@/utils/dict'
 import { formatDateTime } from '@/utils/datetime'
 import { formatCents, yuanToCents } from '@/utils/money'
-import { maskMiddle } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
+const { nameOf, ensureLoaded } = useMerchantOptions()
 
-const order = ref<OrderDetail | null>(null)
+const order = ref<OrderView | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const querying = ref(false)
+const reprepaying = ref(false)
 
 const outTradeNo = computed(() => String(route.params.outTradeNo ?? ''))
 
 /** 单笔超过 5000 元（500000 分）需双人复核 */
 const APPROVAL_THRESHOLD_CENTS = 500000
 
-const refundableCents = computed(() =>
-  order.value ? order.value.amounts.paidCents - order.value.amounts.refundedCents : 0,
+const netReceivedCents = computed(() =>
+  order.value ? order.value.paidAmountCents - order.value.refundedAmountCents - order.value.feeAmountCents : 0,
 )
 
-const canRefund = computed(
-  () => !!order.value && (order.value.status === 'PAID' || order.value.status === 'REFUNDING') && refundableCents.value > 0,
-)
+const canRefund = computed(() => order.value?.refundable === true && order.value.refundableAmountCents > 0)
 
 const canClose = computed(
-  () => !!order.value && ['CREATED', 'PAYING'].includes(order.value.status),
+  () => !!order.value && ['CREATED', 'PAYING', 'PAY_FAILED'].includes(order.value.status),
 )
+
+const canReprepay = computed(() => canClose.value)
+
+/** 时间线里出现过的来源，去重后作为"数据从哪来"的证据 */
+const dataSources = computed<OrderSource[]>(() => {
+  if (!order.value) return []
+  return Array.from(new Set(order.value.stateLogs.map((log) => log.source)))
+})
 
 function timelineType(status: OrderStatus): 'primary' | 'success' | 'warning' | 'danger' | 'info' {
   const effect = dictOf('orderStatus', status).effect
@@ -289,13 +309,26 @@ async function onQueryChannel(): Promise<void> {
   if (!order.value) return
   querying.value = true
   try {
-    const result = await queryOrder(order.value.outTradeNo)
-    ElMessage.success(result.message)
-    await load()
+    order.value = await queryOrder(order.value.outTradeNo)
+    ElMessage.success('已向渠道查单并刷新')
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '查单失败')
   } finally {
     querying.value = false
+  }
+}
+
+async function onReprepay(): Promise<void> {
+  if (!order.value) return
+  reprepaying.value = true
+  try {
+    const prepay = await reprepayOrder(order.value.outTradeNo)
+    ElMessage.success(prepay.message ?? '已重新生成预支付单')
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '重新发起支付失败')
+  } finally {
+    reprepaying.value = false
   }
 }
 
@@ -317,10 +350,9 @@ async function submitClose(): Promise<void> {
   }
   closing.value = true
   try {
-    await closeOrder(order.value.outTradeNo, closeReason.value.trim())
+    order.value = await closeOrder(order.value.outTradeNo, closeReason.value.trim())
     ElMessage.success('订单已关闭')
     closeVisible.value = false
-    await load()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '关单失败')
   } finally {
@@ -342,9 +374,10 @@ const refundRules: FormRules<typeof refundForm> = {
     {
       validator: (_rule, value: string, callback) => {
         const cents = yuanToCents(value)
+        const refundable = order.value?.refundableAmountCents ?? 0
         if (cents === null) callback(new Error('金额格式不正确'))
         else if (cents <= 0) callback(new Error('退款金额必须大于 0'))
-        else if (cents > refundableCents.value) callback(new Error(`超出可退金额 ${formatCents(refundableCents.value)}`))
+        else if (cents > refundable) callback(new Error(`超出可退金额 ${formatCents(refundable)}`))
         else callback()
       },
       trigger: 'blur',
@@ -360,7 +393,7 @@ function openRefundDialog(): void {
 }
 
 function fillFullRefund(): void {
-  refundForm.amountYuan = (refundableCents.value / 100).toFixed(2)
+  refundForm.amountYuan = ((order.value?.refundableAmountCents ?? 0) / 100).toFixed(2)
 }
 
 async function submitRefund(): Promise<void> {
@@ -374,16 +407,16 @@ async function submitRefund(): Promise<void> {
   }
   refunding.value = true
   try {
-    const result = await createRefund({
+    const refund = await createRefund({
       outTradeNo: order.value.outTradeNo,
       amountCents,
       reason: refundForm.reason.trim(),
     })
     refundVisible.value = false
     ElMessage.success(
-      result.requiresApproval
-        ? `退款单 ${result.outRefundNo} 已提交，等待另一位财务复核`
-        : `退款单 ${result.outRefundNo} 已提交`,
+      refund.requiresApproval
+        ? `退款单 ${refund.outRefundNo} 已提交，等待另一位财务复核`
+        : `退款单 ${refund.outRefundNo} 已提交（状态 ${refund.status}）`,
     )
     await load()
   } catch (error) {
@@ -394,16 +427,13 @@ async function submitRefund(): Promise<void> {
 }
 
 function goMerchant(): void {
-  if (order.value) void router.push({ name: 'merchant-detail', params: { id: order.value.merchantId } })
+  if (order.value) void router.push({ name: 'merchant-detail', params: { id: String(order.value.merchantId) } })
 }
 
-function goBatch(): void {
-  if (order.value?.reconcileBatchId) {
-    void router.push({ name: 'reconcile-detail', params: { batchId: order.value.reconcileBatchId } })
-  }
-}
-
-onMounted(load)
+onMounted(async () => {
+  await ensureLoaded()
+  await load()
+})
 </script>
 
 <style scoped>
@@ -416,10 +446,7 @@ onMounted(load)
   padding: 12px 18px;
 }
 
-.trace-card__right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
+.trace-card__note {
   font-size: 12px;
 }
 
@@ -488,24 +515,6 @@ onMounted(load)
   margin-top: 6px;
   font-size: 12px;
   justify-content: flex-start;
-}
-
-.raw-collapse {
-  margin-top: 8px;
-}
-
-.raw-payload {
-  margin: 0;
-  padding: 10px 12px;
-  background: #f8fafc;
-  border-radius: 6px;
-  font-family: var(--wxmc-mono);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow: auto;
-  max-height: 260px;
-  white-space: pre-wrap;
-  word-break: break-all;
 }
 
 @media (max-width: 1200px) {

@@ -1,55 +1,64 @@
 /**
- * Mock 接口实现：覆盖契约里的全部路由，返回中文假数据。
+ * Mock 接口实现：覆盖契约里的全部路由（57 个），字段名严格对齐后端 record。
  *
- * 只在 VITE_USE_MOCK=true 时由 src/api/mock/index.ts 安装为 axios adapter，
- * 生产构建不会下载这段代码（动态 import 的独立 chunk）。
+ * 与真实后端的额外一致性：
+ * - 业务错误用 4xx/5xx + `{code:string,message,data:null,trace_id}` 返回；
+ * - 每个路由声明所需权限点，缺权限返回 10003（403）；
+ * - 数据范围（dataScopeType=MERCHANT）会真实过滤订单/退款/看板/报表/对账；
+ * - 差异处理动作白名单与后端 `ReconcileApplicationService.allowedActions` 一致。
  */
 import { ERROR_MESSAGES } from '@/utils/errorCode'
-import { fakeHash, getDb, type DiffRecord, type MockDb, type OrderRecord } from './data'
+import {
+  fakeHash,
+  getDb,
+  paidLike,
+  permissionsOf,
+  type DiffRecord,
+  type MockDb,
+  type OrderRecord,
+  type UserRecord,
+} from './data'
 import type {
-  AuditLogItem,
-  AuditVerifyResult,
-  CertStatus,
+  AuditView,
+  BatchDetailView,
+  BatchView,
+  ChainView,
+  CodeLabel,
   CurrentUser,
-  DailyReportRow,
-  DashboardReport,
-  DiffCode,
+  DailyRow,
+  DashboardView,
   DiffHandleAction,
-  Merchant,
-  MerchantCert,
-  MerchantDetail,
-  OrderDetail,
-  OrderStatus,
-  ReconcileBatch,
-  ReconcileBatchDetail,
-  ReconcileDiff,
-  RefundStatus,
-  RoleItem,
-  SystemConfig,
-  SystemHealth,
-  UserItem,
+  LoginResult,
+  MerchantType,
+  MerchantView,
+  OrderView,
+  PrepayView,
+  ReconcileDiffView,
+  ReconcileRunResult,
+  RefundView,
+  RoleView,
+  TokenPair,
+  UserView,
 } from '../types'
 
 /* ------------------------------------------------------------------ */
 /* 会话状态                                                            */
 /* ------------------------------------------------------------------ */
 
-interface AccessSession {
+interface Session {
   username: string
   expiresAt: number
 }
 
-const accessSessions = new Map<string, AccessSession>()
+const accessSessions = new Map<string, Session>()
 const refreshSessions = new Map<string, { username: string }>()
 const mfaChallenges = new Map<string, { username: string; expiresAt: number }>()
 
-const ACCESS_TTL_MS = 30 * 60 * 1000
+const ACCESS_TTL_SECONDS = 1800
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 
 /** 演示用固定动态码 */
 const DEMO_MFA_CODE = '123456'
-/** 所有演示账号统一密码 */
-const DEMO_PASSWORD = 'demo123456'
 
 let tokenSeq = 0
 function newToken(prefix: string): string {
@@ -58,7 +67,7 @@ function newToken(prefix: string): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* 请求 / 响应结构                                                     */
+/* 请求 / 响应                                                         */
 /* ------------------------------------------------------------------ */
 
 export interface MockRequest {
@@ -78,22 +87,55 @@ export interface MockResponsePayload {
 
 type Json = Record<string, unknown>
 
-const TRACE_HEADER = 'x-trace-id'
-
 function traceOf(req: MockRequest): string {
-  return req.headers[TRACE_HEADER] ?? fakeHash(`${req.method}${req.path}${Date.now()}`)
+  return req.headers['x-trace-id'] ?? fakeHash(`${req.method}${req.path}${Date.now()}`)
 }
 
 function ok(data: unknown, req: MockRequest): MockResponsePayload {
   return {
     status: 200,
-    body: { code: 0, message: 'success', data: data ?? null, trace_id: traceOf(req) },
+    body: { code: '0', message: 'ok', data: data ?? null, trace_id: traceOf(req) },
   }
 }
 
-function fail(code: number, req: MockRequest, message?: string, status = 200): MockResponsePayload {
+/** 业务码 → HTTP 状态（对齐后端 GlobalExceptionHandler.mapStatus） */
+function statusFor(code: string): number {
+  switch (code) {
+    case '10002':
+    case '10008':
+    case '10009':
+      return 401
+    case '10003':
+    case '70001':
+    case '70002':
+      return 403
+    case '10004':
+    case '70004':
+    case '70005':
+      return 429
+    case '10005':
+    case '30002':
+    case '30005':
+    case '40005':
+    case '50006':
+      return 409
+    case '10006':
+    case '20001':
+    case '30001':
+    case '40001':
+    case '50004':
+    case '50005':
+      return 404
+    case '10007':
+      return 500
+    default:
+      return 400
+  }
+}
+
+function fail(code: string, req: MockRequest, message?: string, status?: number): MockResponsePayload {
   return {
-    status,
+    status: status ?? statusFor(code),
     body: {
       code,
       message: message ?? ERROR_MESSAGES[code] ?? '请求失败',
@@ -112,12 +154,15 @@ function str(body: Json, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+function optionalStr(body: Json, key: string): string | null {
+  const value = body[key]
+  return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
 function num(body: Json, key: string): number | null {
   const value = body[key]
   if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
-    return Number(value)
-  }
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
   return null
 }
 
@@ -136,105 +181,1119 @@ function paginate<T>(items: T[], query: Record<string, string>): { items: T[]; n
   return { items: slice, nextCursor: nextOffset < items.length ? String(nextOffset) : null }
 }
 
-function inDateRange(iso: string | null, from?: string, to?: string): boolean {
+function inInstantRange(iso: string | null, from?: string, to?: string): boolean {
   if (!iso) return !from && !to
   if (from && iso < from) return false
   if (to && iso > to) return false
   return true
 }
 
+/** 逗号分隔的多值参数 → 数组 */
+function listParam(value: string | undefined): string[] {
+  if (!value) return []
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
 function bearer(req: MockRequest): string | null {
-  const header = req.headers.authorization ?? req.headers.Authorization
+  const header = req.headers.authorization
   if (!header) return null
   const matched = /^Bearer\s+(.+)$/i.exec(header)
   return matched ? matched[1] : null
 }
 
-function resolveActor(req: MockRequest): { username: string; user: UserItem } | null {
+function resolveActor(req: MockRequest): UserView | null {
   const token = bearer(req)
   if (!token) return null
   const session = accessSessions.get(token)
   if (!session || session.expiresAt < Date.now()) return null
   const db = getDb()
-  const user = db.users.find((item) => item.username === session.username)
-  return user ? { username: user.username, user } : null
+  return db.users.find((item) => item.username === session.username) ?? null
 }
 
-function permissionsOf(db: MockDb, user: UserItem): string[] {
-  const set = new Set<string>()
-  user.roles.forEach((code) => {
-    const role = db.roles.find((item) => item.code === code)
-    role?.permissions.forEach((permission) => set.add(permission))
-  })
-  return Array.from(set)
-}
-
-function buildCurrentUser(db: MockDb, user: UserItem): CurrentUser {
-  const primaryRole = db.roles.find((role) => user.roles.includes(role.code))
+function buildCurrentUser(db: MockDb, actor: UserView): CurrentUser {
+  const scoped = db.users.find((user) => user.username === actor.username)
   return {
-    userId: user.id,
-    username: user.username,
-    displayName: user.displayName,
-    roles: [...user.roles],
-    permissions: permissionsOf(db, user),
-    dataScope: primaryRole?.dataScope ?? { type: 'ALL', merchantIds: [], storeIds: [] },
+    userId: actor.id,
+    username: actor.username,
+    displayName: actor.displayName,
+    mfaBound: actor.mfaEnabled,
+    mustChangePassword: actor.mustChangePassword,
+    roles: [...actor.roles],
+    permissions: permissionsOf(actor.roles, db.roles),
+    dataScope: {
+      type: actor.dataScopeType,
+      merchantIds: scoped?.dataScopeMerchantIds ?? [],
+      storeIds: scoped?.dataScopeStoreIds ?? [],
+    },
   }
 }
 
-function certStatusOf(notAfter: string): CertStatus {
-  const days = (new Date(notAfter).valueOf() - Date.now()) / 86400000
-  if (days < 0) return 'EXPIRED'
-  if (days < 45) return 'EXPIRING'
-  return 'ACTIVE'
+/** 数据范围：null 表示不限 */
+function scopeMerchantIds(actor: UserView | null): number[] | null {
+  if (!actor) return null
+  if (actor.dataScopeType === 'ALL') return null
+  const db = getDb()
+  const scoped = db.users.find((user) => user.username === actor.username)
+  return scoped?.dataScopeMerchantIds ?? []
+}
+
+function withinScope(actor: UserView | null, merchantId: number): boolean {
+  const scope = scopeMerchantIds(actor)
+  return scope === null || scope.includes(merchantId)
 }
 
 /* ------------------------------------------------------------------ */
-/* 聚合计算（与报表口径一致，只有一处实现）                            */
+/* 视图映射                                                            */
 /* ------------------------------------------------------------------ */
+
+function percentString(numerator: number, denominator: number): string {
+  if (denominator === 0) return '0.00%'
+  // 与后端 Percent.ratio 一致：万分比取整后输出 "x.yy%"
+  const bp = Math.round((numerator * 10000) / denominator)
+  const whole = Math.trunc(bp / 100)
+  const fraction = Math.abs(bp % 100)
+  return `${whole}.${String(fraction).padStart(2, '0')}%`
+}
+
+function merchantView(db: MockDb, id: number): MerchantView | null {
+  const merchant = db.merchants.find((item) => item.id === id)
+  if (!merchant) return null
+  return {
+    id: merchant.id,
+    merchantNo: merchant.merchantNo,
+    merchantName: merchant.merchantName,
+    merchantType: merchant.merchantType,
+    status: merchant.status,
+    parentMerchantId: merchant.parentMerchantId,
+    appId: merchant.appId,
+    subAppId: merchant.subAppId,
+    subAppIdBound: merchant.subAppIdBound,
+    feeRateBp: merchant.feeRateBp,
+    feeRatePercent: `${(merchant.feeRateBp / 100).toFixed(2)}%`,
+    contactName: merchant.contactName,
+    disabledReason: merchant.disabledReason,
+    createdAt: merchant.createdAt,
+    updatedAt: merchant.updatedAt,
+  }
+}
+
+function maskOpenId(openId: string | null): string | null {
+  if (!openId) return null
+  if (openId.length <= 10) return '***'
+  return `${openId.slice(0, 6)}****${openId.slice(-4)}`
+}
+
+function refundsOfOrder(db: MockDb, outTradeNo: string): RefundView[] {
+  return db.refunds.filter((refund) => refund.outTradeNo === outTradeNo)
+}
+
+function orderView(db: MockDb, order: OrderRecord, withRelations = true): OrderView {
+  const refunded = order.refundedAmountCents
+  const refundableAmountCents = Math.max(0, order.paidAmountCents - refunded)
+  return {
+    id: order.id,
+    outTradeNo: order.outTradeNo,
+    merchantId: order.merchantId,
+    storeId: order.storeId,
+    appId: order.appId,
+    subAppId: order.subAppId,
+    channel: order.channel,
+    payMethod: order.payMethod,
+    amountCents: order.amountCents,
+    paidAmountCents: order.paidAmountCents,
+    refundedAmountCents: refunded,
+    refundableAmountCents,
+    feeAmountCents: order.feeAmountCents,
+    feeRateBp: order.feeRateBp,
+    status: order.status,
+    refundable: paidLike(order.status) && refundableAmountCents > 0,
+    transactionId: order.transactionId,
+    description: order.description,
+    payerOpenIdMasked: maskOpenId(order.payerOpenId),
+    createdAt: order.createdAt,
+    expireAt: order.expireAt,
+    paidAt: order.paidAt,
+    closedAt: order.closedAt,
+    closeReason: order.closeReason,
+    stateLogs: withRelations ? [...order.stateLogs].sort((a, b) => (a.occurredAt < b.occurredAt ? 1 : -1)) : [],
+    refunds: withRelations ? refundsOfOrder(db, order.outTradeNo) : [],
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 认证 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+function issueTokens(username: string, mustChangePassword: boolean): LoginResult {
+  const accessToken = newToken('at')
+  const refreshToken = newToken('rt')
+  accessSessions.set(accessToken, { username, expiresAt: Date.now() + ACCESS_TTL_SECONDS * 1000 })
+  refreshSessions.set(refreshToken, { username })
+  return {
+    requiresMfa: false,
+    challengeToken: null,
+    accessToken,
+    refreshToken,
+    expiresInSeconds: ACCESS_TTL_SECONDS,
+    mustChangePassword,
+  }
+}
+
+const handleLogin: Handler = (req) => {
+  const db = getDb()
+  const username = str(req.body, 'username').trim()
+  const password = str(req.body, 'password')
+  if (!username || !password) return fail('10001', req)
+  const user = db.users.find((item) => item.username === username)
+  // 统一提示，避免用户名枚举
+  if (!user || user.password !== password) return fail('10002', req, '用户名或密码不正确')
+  if (user.status === 'DISABLED') return fail('70004', req)
+
+  if (user.mfaEnabled) {
+    const challengeToken = newToken('mfa')
+    mfaChallenges.set(challengeToken, { username, expiresAt: Date.now() + CHALLENGE_TTL_MS })
+    return ok(
+      {
+        requiresMfa: true,
+        challengeToken,
+        accessToken: null,
+        refreshToken: null,
+        expiresInSeconds: 0,
+        mustChangePassword: user.mustChangePassword,
+      } satisfies LoginResult,
+      req,
+    )
+  }
+  return ok(issueTokens(username, user.mustChangePassword), req)
+}
+
+const handleMfaVerify: Handler = (req) => {
+  const challengeToken = str(req.body, 'challengeToken')
+  const code = str(req.body, 'code')
+  const challenge = mfaChallenges.get(challengeToken)
+  if (!challenge || challenge.expiresAt < Date.now()) return fail('70005', req, '动态验证码已过期，请重新登录')
+  if (code !== DEMO_MFA_CODE) return fail('70005', req)
+  mfaChallenges.delete(challengeToken)
+  const db = getDb()
+  const user = db.users.find((item) => item.username === challenge.username)
+  const issued = issueTokens(challenge.username, user?.mustChangePassword ?? false)
+  const pair: TokenPair = {
+    accessToken: issued.accessToken as string,
+    refreshToken: issued.refreshToken as string,
+    expiresInSeconds: issued.expiresInSeconds,
+  }
+  return ok(pair, req)
+}
+
+const handleRefresh: Handler = (req) => {
+  const refreshToken = str(req.body, 'refreshToken')
+  const session = refreshSessions.get(refreshToken)
+  if (!session) return fail('10002', req)
+  refreshSessions.delete(refreshToken)
+  const db = getDb()
+  const user = db.users.find((item) => item.username === session.username)
+  const issued = issueTokens(session.username, user?.mustChangePassword ?? false)
+  const pair: TokenPair = {
+    accessToken: issued.accessToken as string,
+    refreshToken: issued.refreshToken as string,
+    expiresInSeconds: issued.expiresInSeconds,
+  }
+  return ok(pair, req)
+}
+
+const handleLogout: Handler = (req) => {
+  const refreshToken = str(req.body, 'refreshToken')
+  if (refreshToken) refreshSessions.delete(refreshToken)
+  const token = bearer(req)
+  if (token) accessSessions.delete(token)
+  return ok(null, req)
+}
+
+const handleMe: Handler = (req) => {
+  const actor = resolveActor(req)
+  if (!actor) return fail('10002', req)
+  return ok(buildCurrentUser(getDb(), actor), req)
+}
+
+const handleChangePassword: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  if (!actor) return fail('10002', req)
+  const oldPassword = str(req.body, 'oldPassword')
+  const newPassword = str(req.body, 'newPassword')
+  if (!oldPassword || !newPassword) return fail('10001', req)
+  if (newPassword.length < 8) return fail('10001', req, '新密码至少 8 位')
+  const record = db.users.find((item) => item.username === actor.username)
+  if (!record || record.password !== oldPassword) return fail('10001', req, '原密码不正确')
+  record.password = newPassword
+  record.mustChangePassword = false
+  return ok(null, req)
+}
+
+const handleMfaBind: Handler = (req) => {
+  const actor = resolveActor(req)
+  if (!actor) return fail('10002', req)
+  const secretBase32 = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+  return ok(
+    {
+      secretBase32,
+      otpauthUri: `otpauth://totp/%E5%BE%AE%E4%BF%A1%E6%94%AF%E4%BB%98%E5%90%8E%E5%8F%B0:${actor.username}?secret=${secretBase32}&issuer=WXMC`,
+    },
+    req,
+  )
+}
+
+const handleMfaBindConfirm: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  if (!actor) return fail('10002', req)
+  if (str(req.body, 'code') !== DEMO_MFA_CODE) return fail('70005', req)
+  const record = db.users.find((item) => item.username === actor.username)
+  if (record) record.mfaEnabled = true
+  return ok(null, req)
+}
+
+/* ------------------------------------------------------------------ */
+/* 订单 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+const listOrders: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const statuses = listParam(req.query.status)
+  const merchantId = req.query.merchantId ? Number(req.query.merchantId) : null
+  const storeId = req.query.storeId ? Number(req.query.storeId) : null
+  const { outTradeNo, transactionId, from, to } = req.query
+
+  const filtered = db.orders
+    .filter((order) => withinScope(actor, order.merchantId))
+    .filter((order) => (statuses.length > 0 ? statuses.includes(order.status) : true))
+    .filter((order) => (merchantId !== null ? order.merchantId === merchantId : true))
+    .filter((order) => (storeId !== null ? order.storeId === storeId : true))
+    .filter((order) => (outTradeNo ? order.outTradeNo.includes(outTradeNo) : true))
+    .filter((order) => (transactionId ? (order.transactionId ?? '').includes(transactionId) : true))
+    .filter((order) => inInstantRange(order.createdAt, from, to))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+
+  const page = paginate(filtered, req.query)
+  return ok({ items: page.items.map((order) => orderView(db, order, false)), nextCursor: page.nextCursor }, req)
+}
+
+const getOrder: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
+  if (!order) return fail('30001', req)
+  if (!withinScope(actor, order.merchantId)) return fail('70002', req)
+  return ok(orderView(db, order), req)
+}
+
+const createOrder: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const merchantId = num(req.body, 'merchantId')
+  const amountCents = num(req.body, 'amountCents')
+  const payMethod = str(req.body, 'payMethod')
+  if (!merchantId || amountCents === null || !payMethod) return fail('10001', req)
+  if (amountCents < 1 || amountCents > 100000000) return fail('30004', req)
+  if (!withinScope(actor, merchantId)) return fail('70002', req)
+
+  const merchant = db.merchants.find((item) => item.id === merchantId)
+  if (!merchant) return fail('20001', req)
+  if (merchant.status !== 'ACTIVE') return fail('20002', req)
+  if (payMethod === 'JSAPI' && !str(req.body, 'payerOpenId')) {
+    return fail('10001', req, 'JSAPI 支付需要 payerOpenId')
+  }
+
+  const now = new Date().toISOString()
+  const storeId = num(req.body, 'storeId')
+  const store = merchant.stores.find((item) => item.id === storeId) ?? merchant.stores[0]
+  const outTradeNo = `T${now.slice(0, 10).replace(/-/g, '')}${String(db.orders.length + 1).padStart(6, '0')}`
+  const order: OrderRecord = {
+    id: db.orders.length + 1,
+    outTradeNo,
+    merchantId,
+    storeId: store?.id ?? null,
+    appId: merchant.appId,
+    subAppId: merchant.subAppId,
+    channel: 'WECHAT',
+    payMethod: payMethod as OrderRecord['payMethod'],
+    amountCents,
+    paidAmountCents: 0,
+    refundedAmountCents: 0,
+    feeAmountCents: 0,
+    feeRateBp: merchant.feeRateBp,
+    status: 'CREATED',
+    transactionId: null,
+    description: optionalStr(req.body, 'description'),
+    payerOpenId: optionalStr(req.body, 'payerOpenId'),
+    createdAt: now,
+    expireAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+    paidAt: null,
+    closedAt: null,
+    closeReason: null,
+    stateLogs: [
+      {
+        fromStatus: null,
+        toStatus: 'CREATED',
+        event: 'PREPAY_CREATED',
+        source: 'MANUAL',
+        sourceLabel: '人工',
+        detail: '后台创建订单',
+        occurredAt: now,
+      },
+    ],
+  }
+  db.orders.unshift(order)
+
+  const prepay: PrepayView = {
+    outTradeNo,
+    prepayId: `wx${fakeHash(outTradeNo).slice(0, 16)}`,
+    codeUrl: payMethod === 'NATIVE' ? `weixin://wxpay/bizpayurl?pr=${fakeHash(outTradeNo).slice(0, 10)}` : null,
+    status: 'CREATED',
+    expireAt: order.expireAt,
+    message: '预支付单已创建',
+  }
+  return ok(prepay, req)
+}
+
+const reprepayOrder: Handler = (req) => {
+  const db = getDb()
+  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
+  if (!order) return fail('30001', req)
+  if (paidLike(order.status)) return fail('30003', req, '订单已支付，无需重新发起')
+  if (order.status === 'CLOSED') return fail('30007', req)
+  const prepay: PrepayView = {
+    outTradeNo: order.outTradeNo,
+    prepayId: `wx${fakeHash(`${order.outTradeNo}${Date.now()}`).slice(0, 16)}`,
+    codeUrl: order.payMethod === 'NATIVE' ? `weixin://wxpay/bizpayurl?pr=${fakeHash(order.outTradeNo).slice(0, 10)}` : null,
+    status: order.status,
+    expireAt: order.expireAt,
+    message: '已重新生成预支付单',
+  }
+  return ok(prepay, req)
+}
+
+const closeOrder: Handler = (req) => {
+  const db = getDb()
+  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
+  if (!order) return fail('30001', req)
+  if (paidLike(order.status)) return fail('30005', req)
+  if (order.status === 'CLOSED') return fail('30003', req)
+  const reason = str(req.body, 'reason')
+  if (!reason) return fail('10001', req, '关单原因必填')
+  const now = new Date().toISOString()
+  order.status = 'CLOSED'
+  order.closedAt = now
+  order.closeReason = reason
+  order.stateLogs.push({
+    fromStatus: 'PAYING',
+    toStatus: 'CLOSED',
+    event: 'ORDER_CLOSED',
+    source: 'MANUAL',
+    sourceLabel: '人工',
+    detail: reason,
+    occurredAt: now,
+  })
+  return ok(orderView(db, order), req)
+}
+
+const queryOrder: Handler = (req) => {
+  const db = getDb()
+  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
+  if (!order) return fail('30001', req)
+  const now = new Date().toISOString()
+  if (order.status === 'PAYING' || order.status === 'CREATED') {
+    // 模拟「回调丢失、主动查单补齐」
+    order.status = 'PAID'
+    order.paidAmountCents = order.amountCents
+    order.paidAt = now
+    order.transactionId = `42000${fakeHash(order.outTradeNo).slice(0, 16).toUpperCase()}`
+    order.feeAmountCents = Math.round((order.amountCents * order.feeRateBp) / 10000)
+    order.stateLogs.push({
+      fromStatus: 'PAYING',
+      toStatus: 'PAID',
+      event: 'PAY_SUCCEEDED',
+      source: 'QUERY',
+      sourceLabel: '主动查单',
+      detail: '主动查单发现渠道已支付，本地修正为 PAID',
+      occurredAt: now,
+    })
+  }
+  return ok(orderView(db, order), req)
+}
+
+/* ------------------------------------------------------------------ */
+/* 退款 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+const listRefunds: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const statuses = listParam(req.query.status)
+  const merchantId = req.query.merchantId ? Number(req.query.merchantId) : null
+  const { outRefundNo, outTradeNo, from, to } = req.query
+
+  const orderMerchant = new Map(db.orders.map((order) => [order.outTradeNo, order.merchantId]))
+
+  const filtered = db.refunds
+    .filter((refund) => {
+      const owner = orderMerchant.get(refund.outTradeNo)
+      return owner === undefined ? true : withinScope(actor, owner)
+    })
+    .filter((refund) => (statuses.length > 0 ? statuses.includes(refund.status) : true))
+    .filter((refund) =>
+      merchantId !== null ? orderMerchant.get(refund.outTradeNo) === merchantId : true,
+    )
+    .filter((refund) => (outRefundNo ? refund.outRefundNo.includes(outRefundNo) : true))
+    .filter((refund) => (outTradeNo ? refund.outTradeNo.includes(outTradeNo) : true))
+    .filter((refund) => inInstantRange(refund.createdAt, from, to))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+
+  return ok(paginate(filtered, req.query), req)
+}
+
+const createRefund: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const outTradeNo = str(req.body, 'outTradeNo')
+  const amountCents = num(req.body, 'amountCents')
+  if (!outTradeNo || amountCents === null) return fail('10001', req)
+  if (amountCents < 1 || amountCents > 100000000) return fail('30004', req)
+  const order = db.orders.find((item) => item.outTradeNo === outTradeNo)
+  if (!order) return fail('30001', req)
+  if (!withinScope(actor, order.merchantId)) return fail('70002', req)
+  if (!paidLike(order.status)) return fail('30003', req)
+  const remaining = order.amountCents - order.refundedAmountCents
+  if (amountCents > remaining) return fail('40002', req, `最多可退 ${remaining} 分`)
+
+  const now = new Date().toISOString()
+  const requiresApproval = amountCents > 500000
+  const refund: RefundView = {
+    id: db.refunds.length + 1,
+    outRefundNo: `R${outTradeNo.slice(1)}${String(db.refunds.length + 1).padStart(3, '0')}`,
+    outTradeNo,
+    amountCents,
+    status: requiresApproval ? 'CREATED' : 'PROCESSING',
+    channelRefundId: null,
+    reason: optionalStr(req.body, 'reason'),
+    operatorId: actor ? `U${actor.id}` : null,
+    requiresApproval,
+    approvedBy: null,
+    approvedAt: null,
+    failureCode: null,
+    createdAt: now,
+    finishedAt: null,
+  }
+  db.refunds.unshift(refund)
+
+  // 小额直接成功（模拟渠道同步返回），大额留在 CREATED 等复核
+  if (!requiresApproval) {
+    refund.status = 'SUCCESS'
+    refund.finishedAt = now
+    refund.channelRefundId = `50300${fakeHash(`${refund.outRefundNo}${now}`).slice(0, 16).toUpperCase()}`
+    order.refundedAmountCents += amountCents
+    order.status = order.refundedAmountCents >= order.amountCents ? 'REFUNDED' : 'PARTIAL_REFUNDED'
+    order.stateLogs.push({
+      fromStatus: 'PAID',
+      toStatus: order.status,
+      event: 'REFUND_SUCCEEDED',
+      source: 'MANUAL',
+      sourceLabel: '人工',
+      detail: `退款 ${refund.outRefundNo} 成功`,
+      occurredAt: now,
+    })
+  } else {
+    order.stateLogs.push({
+      fromStatus: order.status,
+      toStatus: 'REFUNDING',
+      event: 'REFUND_REQUESTED',
+      source: 'MANUAL',
+      sourceLabel: '人工',
+      detail: `发起退款 ${refund.outRefundNo}，待复核`,
+      occurredAt: now,
+    })
+  }
+  return ok(refund, req)
+}
+
+const approveRefund: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const refund = db.refunds.find((item) => item.outRefundNo === req.params.outRefundNo)
+  if (!refund) return fail('40001', req)
+  if (refund.status !== 'CREATED') return fail('40003', req, '仅待复核的退款可以审批')
+  if (!refund.requiresApproval) return fail('40003', req)
+  const note = str(req.body, 'note')
+  if (!note) return fail('10001', req, '复核意见不能为空')
+  // 双人复核：不能自己批自己
+  const selfId = actor ? `U${actor.id}` : null
+  if (refund.operatorId && refund.operatorId === selfId) {
+    return fail('70001', req, '不能复核自己发起的退款')
+  }
+
+  const now = new Date().toISOString()
+  refund.status = 'SUCCESS'
+  refund.approvedBy = actor ? `U${actor.id}` : 'system'
+  refund.approvedAt = now
+  refund.finishedAt = now
+  refund.channelRefundId = `50300${fakeHash(`${refund.outRefundNo}${now}`).slice(0, 16).toUpperCase()}`
+
+  const order = db.orders.find((item) => item.outTradeNo === refund.outTradeNo)
+  if (order) {
+    order.refundedAmountCents += refund.amountCents
+    order.status = order.refundedAmountCents >= order.amountCents ? 'REFUNDED' : 'PARTIAL_REFUNDED'
+    order.stateLogs.push({
+      fromStatus: 'REFUNDING',
+      toStatus: order.status,
+      event: 'REFUND_SUCCEEDED',
+      source: 'MANUAL',
+      sourceLabel: '人工',
+      detail: `退款 ${refund.outRefundNo} 复核通过：${note}`,
+      occurredAt: now,
+    })
+  }
+  return ok(refund, req)
+}
+
+const queryRefund: Handler = (req) => {
+  const db = getDb()
+  const refund = db.refunds.find((item) => item.outRefundNo === req.params.outRefundNo)
+  if (!refund) return fail('40001', req)
+  const now = new Date().toISOString()
+  if (refund.status === 'PROCESSING') {
+    refund.status = 'SUCCESS'
+    refund.finishedAt = now
+    refund.channelRefundId = `50300${fakeHash(`${refund.outRefundNo}${now}`).slice(0, 16).toUpperCase()}`
+    const order = db.orders.find((item) => item.outTradeNo === refund.outTradeNo)
+    if (order) {
+      order.refundedAmountCents += refund.amountCents
+      order.status = order.refundedAmountCents >= order.amountCents ? 'REFUNDED' : 'PARTIAL_REFUNDED'
+    }
+  }
+  return ok(refund, req)
+}
+
+/* ------------------------------------------------------------------ */
+/* 商户与证书 handler                                                  */
+/* ------------------------------------------------------------------ */
+
+const listMerchants: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const status = req.query.status
+  const keyword = req.query.keyword ?? ''
+  const limitRaw = Number(req.query.limit ?? 100)
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(1, Math.trunc(limitRaw)), 100) : 100
+
+  const items = db.merchants
+    .filter((merchant) => withinScope(actor, merchant.id))
+    .filter((merchant) => (status ? merchant.status === status : true))
+    .filter((merchant) =>
+      keyword
+        ? merchant.merchantName.includes(keyword) ||
+          merchant.merchantNo.includes(keyword) ||
+          (merchant.contactName ?? '').includes(keyword)
+        : true,
+    )
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+    .slice(0, limit)
+    .map((merchant) => merchantView(db, merchant.id))
+    .filter((view): view is MerchantView => view !== null)
+
+  return ok(items, req)
+}
+
+const createMerchant: Handler = (req) => {
+  const db = getDb()
+  const merchantNo = str(req.body, 'merchantNo').trim()
+  const merchantName = str(req.body, 'merchantName').trim()
+  const merchantType = str(req.body, 'merchantType')
+  const feeRateBp = num(req.body, 'feeRateBp')
+  if (!merchantNo || !merchantName || !merchantType || feeRateBp === null) return fail('10001', req)
+  if (feeRateBp < 0 || feeRateBp > 10000) return fail('10001', req, '费率必须在 0~10000 基点之间')
+  if (db.merchants.some((merchant) => merchant.merchantNo === merchantNo)) {
+    return fail('10001', req, '商户号已存在')
+  }
+  const now = new Date().toISOString()
+  const id = db.merchants.length + 1
+  db.merchants.unshift({
+    id,
+    merchantNo,
+    merchantName,
+    merchantType: merchantType as MerchantType,
+    status: 'PENDING',
+    parentMerchantId: num(req.body, 'parentMerchantId'),
+    appId: optionalStr(req.body, 'appId'),
+    subAppId: optionalStr(req.body, 'subAppId'),
+    subAppIdBound: false,
+    feeRateBp,
+    contactName: optionalStr(req.body, 'contactName'),
+    disabledReason: null,
+    createdAt: now,
+    updatedAt: now,
+    stores: [],
+    apiV3KeyConfigured: false,
+    appSecretConfigured: false,
+  })
+  return ok(merchantView(db, id), req)
+}
+
+const getMerchant: Handler = (req) => {
+  const db = getDb()
+  const id = Number(req.params.id)
+  const view = merchantView(db, id)
+  if (!view) return fail('20001', req)
+  return ok(view, req)
+}
+
+const updateMerchant: Handler = (req) => {
+  const db = getDb()
+  const merchant = db.merchants.find((item) => item.id === Number(req.params.id))
+  if (!merchant) return fail('20001', req)
+  const feeRateBp = num(req.body, 'feeRateBp')
+  if (feeRateBp !== null) {
+    if (feeRateBp < 0 || feeRateBp > 10000) return fail('10001', req, '费率必须在 0~10000 基点之间')
+    merchant.feeRateBp = feeRateBp
+  }
+  if ('contactName' in req.body) merchant.contactName = optionalStr(req.body, 'contactName')
+  merchant.updatedAt = new Date().toISOString()
+  return ok(merchantView(db, merchant.id), req)
+}
+
+const toggleMerchant = (activate: boolean): Handler => (req) => {
+  const db = getDb()
+  const merchant = db.merchants.find((item) => item.id === Number(req.params.id))
+  if (!merchant) return fail('20001', req)
+  if (activate) {
+    merchant.status = 'ACTIVE'
+    merchant.disabledReason = null
+  } else {
+    const reason = str(req.body, 'reason')
+    if (!reason) return fail('10001', req, '停用原因必填')
+    merchant.status = 'DISABLED'
+    merchant.disabledReason = reason
+  }
+  merchant.updatedAt = new Date().toISOString()
+  return ok(merchantView(db, merchant.id), req)
+}
+
+const bindSubAppId: Handler = (req) => {
+  const db = getDb()
+  const merchant = db.merchants.find((item) => item.id === Number(req.params.id))
+  if (!merchant) return fail('20001', req)
+  const subAppId = str(req.body, 'subAppId').trim()
+  if (!/^wx[0-9a-fA-F]{16}$/.test(subAppId)) {
+    return fail('10001', req, '子商户 AppID 格式不正确（wx + 16 位十六进制）')
+  }
+  if (db.merchants.some((item) => item.id !== merchant.id && item.subAppId === subAppId)) {
+    return fail('20003', req, '该 AppID 已绑定其他商户')
+  }
+  merchant.subAppId = subAppId
+  merchant.subAppIdBound = true
+  merchant.updatedAt = new Date().toISOString()
+  return ok(merchantView(db, merchant.id), req)
+}
+
+const listMerchantCerts: Handler = (req) => {
+  const db = getDb()
+  const merchantId = Number(req.params.id)
+  if (!db.merchants.some((item) => item.id === merchantId)) return fail('20001', req)
+  const includeRetired = req.query.includeRetired === 'true'
+  const items = db.certs
+    .filter((cert) => cert.merchantId === merchantId)
+    .filter((cert) => (includeRetired ? true : cert.status !== 'RETIRED'))
+    .map((cert) => ({
+      id: cert.id,
+      serialNo: cert.serialNo,
+      status: cert.status,
+      notBefore: cert.notBefore,
+      notAfter: cert.notAfter,
+      createdAt: cert.createdAt,
+      retiredAt: cert.retiredAt,
+    }))
+  return ok(items, req)
+}
+
+const importMerchantCert: Handler = (req) => {
+  const db = getDb()
+  const merchantId = Number(req.params.id)
+  if (!db.merchants.some((item) => item.id === merchantId)) return fail('20001', req)
+  const serialNo = str(req.body, 'serialNo').trim()
+  const privateKeyPem = str(req.body, 'privateKeyPem')
+  const notBefore = str(req.body, 'notBefore')
+  const notAfter = str(req.body, 'notAfter')
+  if (!serialNo || !privateKeyPem || !notBefore || !notAfter) return fail('10001', req)
+  if (!privateKeyPem.includes('PRIVATE KEY')) return fail('10001', req, '私钥 PEM 格式不正确')
+  if (notAfter <= notBefore) return fail('20004', req, '证书有效期不合法')
+  if (db.certs.some((cert) => cert.serialNo === serialNo)) return fail('10001', req, '证书序列号已存在')
+
+  // 新证书接入：原 ACTIVE 降级为 ROTATING（与后端轮换语义一致）
+  db.certs
+    .filter((cert) => cert.merchantId === merchantId && cert.status === 'ACTIVE')
+    .forEach((cert) => {
+      cert.status = 'ROTATING'
+    })
+
+  const cert = {
+    id: db.certs.length + 1,
+    merchantId,
+    serialNo,
+    status: (new Date(notAfter).valueOf() < Date.now() ? 'EXPIRED' : 'ACTIVE') as CertViewStatus,
+    notBefore,
+    notAfter,
+    createdAt: new Date().toISOString(),
+    retiredAt: null,
+  }
+  db.certs.push(cert)
+  return ok(
+    {
+      id: cert.id,
+      serialNo: cert.serialNo,
+      status: cert.status,
+      notBefore: cert.notBefore,
+      notAfter: cert.notAfter,
+      createdAt: cert.createdAt,
+      retiredAt: cert.retiredAt,
+    },
+    req,
+  )
+}
+
+type CertViewStatus = 'ACTIVE' | 'ROTATING' | 'EXPIRED' | 'RETIRED'
+
+const revokeCert: Handler = (req) => {
+  const db = getDb()
+  const cert = db.certs.find((item) => item.id === Number(req.params.certId))
+  if (!cert) return fail('20005', req, '证书不存在')
+  const reason = str(req.body, 'reason')
+  if (!reason) return fail('10001', req, '吊销原因必填')
+  cert.status = 'RETIRED'
+  cert.retiredAt = new Date().toISOString()
+  return ok(null, req)
+}
+
+const listPlatformCerts: Handler = (req) => ok(getDb().platformCerts, req)
+
+const refreshPlatformCerts: Handler = (req) => {
+  const db = getDb()
+  db.platformCerts.forEach((cert) => {
+    cert.usable = new Date(cert.notAfter).valueOf() > Date.now()
+  })
+  return ok(db.merchants.filter((merchant) => merchant.status === 'ACTIVE').length, req)
+}
+
+const setMerchantSecret = (kind: 'apiV3Key' | 'appSecret'): Handler => (req) => {
+  const db = getDb()
+  const merchant = db.merchants.find((item) => item.id === Number(req.params.id))
+  if (!merchant) return fail('20001', req)
+  const secret = str(req.body, 'secret')
+  if (!secret) return fail('10001', req, '密钥不能为空')
+  if (kind === 'apiV3Key' && secret.length !== 32) return fail('10001', req, 'APIv3 密钥必须为 32 个字符')
+  if (kind === 'appSecret' && secret.length !== 32) return fail('10001', req, 'AppSecret 必须为 32 个字符')
+  if (kind === 'apiV3Key') merchant.apiV3KeyConfigured = true
+  else merchant.appSecretConfigured = true
+  merchant.updatedAt = new Date().toISOString()
+  return ok(null, req)
+}
+
+const merchantSecretsStatus: Handler = (req) => {
+  const db = getDb()
+  const merchant = db.merchants.find((item) => item.id === Number(req.params.id))
+  if (!merchant) return fail('20001', req)
+  return ok(
+    {
+      apiV3KeyConfigured: merchant.apiV3KeyConfigured,
+      appSecretConfigured: merchant.appSecretConfigured,
+    },
+    req,
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* 对账 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+const listBatches: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const date = req.query.date
+  if (!date) return fail('10001', req, 'date 必填（YYYY-MM-DD）')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail('10001', req, 'date 格式应为 YYYY-MM-DD')
+
+  const items: BatchView[] = db.batches
+    .filter((batch) => withinScope(actor, batch.merchantId))
+    .filter((batch) => batch.billDate === date)
+    .map((batch) => ({
+      id: batch.id,
+      merchantId: batch.merchantId,
+      billType: batch.billType,
+      billDate: batch.billDate,
+      status: batch.status,
+      totalCount: batch.totalCount,
+      totalAmountCents: batch.totalAmountCents,
+      fileHash: batch.fileHash,
+      failureReason: batch.failureReason,
+      createdAt: batch.createdAt,
+      finishedAt: batch.finishedAt,
+    }))
+  return ok(items, req)
+}
+
+const runReconcile: Handler = (req) => {
+  const db = getDb()
+  const date = str(req.body, 'date')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail('10001', req, 'date 格式应为 YYYY-MM-DD')
+  if (db.batches.some((batch) => batch.billDate === date && batch.status === 'RUNNING')) {
+    return fail('10001', req, '该日期对账任务正在执行中')
+  }
+
+  const existing = db.batches.filter((batch) => batch.billDate === date)
+  if (existing.length === 0) {
+    const merchants = db.merchants.filter((merchant) => merchant.status === 'ACTIVE').slice(0, 2)
+    merchants.forEach((merchant) => {
+      const dayOrders = db.orders.filter(
+        (order) => order.merchantId === merchant.id && order.createdAt.slice(0, 10) === date,
+      )
+      const id = db.batches.length + 1
+      db.batches.unshift({
+        id,
+        merchantId: merchant.id,
+        billType: 'TRADE',
+        billDate: date,
+        status: 'SUCCESS',
+        totalCount: dayOrders.length,
+        totalAmountCents: dayOrders.reduce((sum, order) => sum + order.amountCents, 0),
+        fileHash: fakeHash(`${id}:${date}`),
+        failureReason: null,
+        createdAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        fileName: `TRADE_${date}_${merchant.merchantNo}.csv`,
+        storagePath: `/data/bills/${date}/${merchant.merchantNo}.csv.gz`,
+      })
+    })
+  }
+
+  const created = db.batches.filter((batch) => batch.billDate === date)
+  const result: ReconcileRunResult = {
+    batchesCreated: created.length,
+    batchesSucceeded: created.filter((batch) => batch.status !== 'FAILED').length,
+    batchesFailed: created.filter((batch) => batch.status === 'FAILED').length,
+    diffCount: db.diffs.filter((diff) => created.some((batch) => batch.id === diff.batchId)).length,
+    assetLossRiskCount: db.diffs.filter(
+      (diff) => diff.assetLossRisk && created.some((batch) => batch.id === diff.batchId),
+    ).length,
+    failures: [],
+  }
+  return ok(result, req)
+}
+
+const getBatch: Handler = (req) => {
+  const db = getDb()
+  const batch = db.batches.find((item) => item.id === Number(req.params.id))
+  if (!batch) return fail('50004', req)
+  const batchDiffs = db.diffs.filter((diff) => diff.batchId === batch.id)
+  const detail: BatchDetailView = {
+    id: batch.id,
+    merchantId: batch.merchantId,
+    billType: batch.billType,
+    billDate: batch.billDate,
+    status: batch.status,
+    totalCount: batch.totalCount,
+    totalAmountCents: batch.totalAmountCents,
+    fileHash: batch.fileHash,
+    failureReason: batch.failureReason,
+    createdAt: batch.createdAt,
+    finishedAt: batch.finishedAt,
+    diffTotal: batchDiffs.length,
+    diffOpen: batchDiffs.filter((diff) => diff.status === 'OPEN').length,
+    assetLossRiskCount: batchDiffs.filter((diff) => diff.assetLossRisk).length,
+    fileName: batch.fileName,
+    storagePath: batch.storagePath,
+  }
+  return ok(detail, req)
+}
+
+const listDiffs: Handler = (req) => {
+  const db = getDb()
+  const batchId = Number(req.params.id)
+  if (!db.batches.some((item) => item.id === batchId)) return fail('50004', req)
+  const code = req.query.code
+  const onlyOpen = req.query.onlyOpen === undefined ? true : req.query.onlyOpen === 'true'
+  const items: ReconcileDiffView[] = db.diffs
+    .filter((diff) => diff.batchId === batchId)
+    .filter((diff) => (code ? diff.diffCode === code : true))
+    .filter((diff) => (onlyOpen ? diff.status === 'OPEN' : true))
+    .map(toDiffView)
+  return ok(items, req)
+}
+
+function toDiffView(diff: DiffRecord): ReconcileDiffView {
+  return {
+    id: diff.id,
+    batchId: diff.batchId,
+    diffCode: diff.diffCode,
+    diffCodeLabel: diff.diffCodeLabel,
+    outTradeNo: diff.outTradeNo,
+    outRefundNo: diff.outRefundNo,
+    channelTxnId: diff.channelTxnId,
+    localAmountCents: diff.localAmountCents,
+    channelAmountCents: diff.channelAmountCents,
+    amountGapCents: diff.amountGapCents,
+    detail: diff.detail,
+    status: diff.status,
+    assetLossRisk: diff.assetLossRisk,
+    autoFixable: diff.autoFixable,
+    handledBy: diff.handledBy,
+    handlingAction: diff.handlingAction,
+    handledNote: diff.handledNote,
+  }
+}
+
+/** 与后端 ReconcileApplicationService.allowedActions 保持一致 */
+const ALLOWED_ACTIONS: Record<string, DiffHandleAction[]> = {
+  D01: ['REBUILD_ORDER', 'FREEZE', 'IGNORE'],
+  D02: ['FREEZE', 'IGNORE'],
+  D03: ['FREEZE', 'IGNORE'],
+  D04: ['SYNC_STATUS', 'IGNORE'],
+  D05: ['FREEZE', 'IGNORE'],
+  D06: ['FREEZE', 'IGNORE'],
+  D07: ['MARK_DUPLICATE', 'IGNORE'],
+}
+
+const handleDiff: Handler = (req) => {
+  const db = getDb()
+  const batchId = Number(req.params.batchId)
+  const diffId = Number(req.params.diffId)
+  const diff = db.diffs.find((item) => item.id === diffId && item.batchId === batchId)
+  if (!diff) return fail('50005', req)
+  if (diff.status !== 'OPEN') return fail('50006', req)
+  const action = str(req.body, 'action') as DiffHandleAction
+  const note = str(req.body, 'note')
+  if (!action) return fail('10001', req, '处理动作必填')
+  const allowed = ALLOWED_ACTIONS[diff.diffCode] ?? ['IGNORE']
+  if (!allowed.includes(action)) {
+    return fail('10001', req, `${diff.diffCode} 不支持动作 ${action}，可选：${allowed.join('/')}`)
+  }
+  if (action === 'IGNORE' && !note.trim()) return fail('10001', req, '结案必须填写理由')
+
+  diff.status = action === 'IGNORE' ? 'IGNORED' : 'HANDLED'
+  diff.handledBy = resolveActor(req)?.username ?? 'system'
+  diff.handlingAction = action
+  diff.handledNote = note || null
+  diff.detail = `${diff.detail}｜处理：${action}（${diff.handledBy}）${note ? `备注：${note}` : ''}`
+
+  const batch = db.batches.find((item) => item.id === batchId)
+  if (batch) {
+    const remaining = db.diffs.filter((item) => item.batchId === batchId && item.status === 'OPEN').length
+    batch.status = remaining === 0 ? 'SUCCESS' : 'DIFF'
+  }
+  return ok(null, req)
+}
+
+export const RECONCILE_ACTIONS: CodeLabel[] = [
+  { code: 'REBUILD_ORDER', label: '补录订单（长款）' },
+  { code: 'MARK_DUPLICATE', label: '标记重复' },
+  { code: 'SYNC_STATUS', label: '以渠道为准修正状态' },
+  { code: 'FREEZE', label: '冻结待人工核查' },
+  { code: 'IGNORE', label: '结案（需填写理由）' },
+]
+
+const listReconcileActions: Handler = (req) => ok(RECONCILE_ACTIONS, req)
+
+const downloadReport: Handler = (req) => {
+  const db = getDb()
+  const batch = db.batches.find((item) => item.id === Number(req.params.id))
+  if (!batch) return fail('50004', req)
+  const rows = db.diffs.filter((diff) => diff.batchId === batch.id)
+  const header = '差异码,差异类型,商户订单号,渠道单号,本地金额(分),渠道金额(分),差额(分),状态,资损风险,处理动作,处理人'
+  const body = rows
+    .map((diff) =>
+      [
+        diff.diffCode,
+        diff.diffCodeLabel,
+        diff.outTradeNo ?? '',
+        diff.channelTxnId ?? '',
+        diff.localAmountCents,
+        diff.channelAmountCents,
+        diff.amountGapCents,
+        diff.status,
+        diff.assetLossRisk ? '是' : '否',
+        diff.handlingAction ?? '',
+        diff.handledBy ?? '',
+      ]
+        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+        .join(','),
+    )
+    .join('\r\n')
+  return {
+    status: 200,
+    body: `\uFEFF${header}\r\n${body}\r\n`,
+    headers: {
+      'content-type': 'text/csv;charset=utf-8',
+      'content-disposition': `attachment; filename="${batch.fileName.replace(/\.csv$/, '')}-diffs.csv"`,
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 报表 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+function scopedPaidOrders(db: MockDb, actor: UserView | null): OrderRecord[] {
+  return db.orders
+    .filter((order) => withinScope(actor, order.merchantId))
+    .filter((order) => paidLike(order.status))
+}
 
 function dayKey(iso: string | null): string {
   return (iso ?? '').slice(0, 10)
 }
 
-function paidOrders(db: MockDb): OrderRecord[] {
-  return db.orders.filter((order) => order.status === 'PAID' || order.status === 'REFUNDED' || order.status === 'REFUNDING')
-}
-
-function sumCents(values: number[]): number {
-  return values.reduce((sum, value) => sum + value, 0)
-}
-
-function buildDashboard(db: MockDb): DashboardReport {
+const dashboard: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const paid = scopedPaidOrders(db, actor)
   const today = dayKey(new Date().toISOString())
-  const paid = paidOrders(db)
   const todayPaid = paid.filter((order) => dayKey(order.paidAt ?? order.createdAt) === today)
+  const visibleMerchant = (merchantId: number): boolean => withinScope(actor, merchantId)
   const todayRefunds = db.refunds.filter(
-    (refund) => refund.status === 'SUCCESS' && dayKey(refund.finishedAt ?? refund.createdAt) === today,
+    (refund) =>
+      refund.status === 'SUCCESS' &&
+      dayKey(refund.finishedAt ?? refund.createdAt) === today &&
+      visibleMerchant(db.orders.find((order) => order.outTradeNo === refund.outTradeNo)?.merchantId ?? -1),
   )
 
-  const transactionAmountCents = sumCents(todayPaid.map((order) => order.paidCents))
-  const refundAmountCents = sumCents(todayRefunds.map((refund) => refund.amountCents))
-  const feeAmountCents = sumCents(todayPaid.map((order) => order.feeCents))
+  const transactionAmountCents = todayPaid.reduce((sum, order) => sum + order.paidAmountCents, 0)
+  const refundAmountCents = todayRefunds.reduce((sum, refund) => sum + refund.amountCents, 0)
+  const feeAmountCents = todayPaid.reduce((sum, order) => sum + order.feeAmountCents, 0)
 
-  const trend: DashboardReport['trend'] = []
+  const trend: DashboardView['trend'] = []
   for (let i = 29; i >= 0; i -= 1) {
     const date = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10)
     const dayPaid = paid.filter((order) => dayKey(order.paidAt ?? order.createdAt) === date)
-    const dayRefunds = db.refunds.filter(
-      (refund) => refund.status === 'SUCCESS' && dayKey(refund.finishedAt ?? refund.createdAt) === date,
-    )
+    const dayRefundTotal = db.refunds
+      .filter((refund) => refund.status === 'SUCCESS' && dayKey(refund.finishedAt ?? refund.createdAt) === date)
+      .filter((refund) =>
+        visibleMerchant(db.orders.find((order) => order.outTradeNo === refund.outTradeNo)?.merchantId ?? -1),
+      )
+      .reduce((sum, refund) => sum + refund.amountCents, 0)
     trend.push({
       date,
-      transactionAmountCents: sumCents(dayPaid.map((order) => order.paidCents)),
-      refundAmountCents: sumCents(dayRefunds.map((refund) => refund.amountCents)),
+      transactionAmountCents: dayPaid.reduce((sum, order) => sum + order.paidAmountCents, 0),
+      refundAmountCents: dayRefundTotal,
       orderCount: dayPaid.length,
     })
   }
 
-  const byMerchant = new Map<string, { name: string; amount: number; count: number }>()
+  const byMerchant = new Map<number, { name: string; amount: number; count: number }>()
   paid.forEach((order) => {
-    const current = byMerchant.get(order.merchantId) ?? { name: order.merchantName, amount: 0, count: 0 }
-    current.amount += order.paidCents
+    const merchant = db.merchants.find((item) => item.id === order.merchantId)
+    const current = byMerchant.get(order.merchantId) ?? { name: merchant?.merchantName ?? `商户${order.merchantId}`, amount: 0, count: 0 }
+    current.amount += order.paidAmountCents
     current.count += 1
     byMerchant.set(order.merchantId, current)
   })
@@ -249,821 +1308,67 @@ function buildDashboard(db: MockDb): DashboardReport {
     .slice(0, 5)
 
   const stuckOrders = db.orders.filter(
-    (order) => order.status === 'PAYING' && Date.now() - new Date(order.createdAt).valueOf() > 30 * 60 * 1000,
+    (order) =>
+      withinScope(actor, order.merchantId) &&
+      order.status === 'PAYING' &&
+      Date.now() - new Date(order.createdAt).valueOf() > 30 * 60 * 1000,
   ).length
 
-  return {
+  const result: DashboardView = {
     today: {
       transactionAmountCents,
       refundAmountCents,
       netReceivedAmountCents: transactionAmountCents - refundAmountCents,
       feeAmountCents,
-      refundRate: transactionAmountCents === 0 ? 0 : refundAmountCents / transactionAmountCents,
+      refundRate: percentString(refundAmountCents, transactionAmountCents),
       orderCount: todayPaid.length,
       refundCount: todayRefunds.length,
     },
     trend,
     topMerchants,
     alerts: {
-      openDiffs: db.diffs.filter((diff) => diff.status === 'OPEN' || diff.status === 'HANDLING').length,
+      openDiffs: db.diffs.filter(
+        (diff) => diff.status === 'OPEN' && withinScope(actor, batchMerchantId(db, diff.batchId)),
+      ).length,
       stuckOrders,
-      certsExpiring: db.certs.filter((cert) => cert.status === 'EXPIRING' || cert.status === 'EXPIRED').length,
-      pendingRefunds: db.refunds.filter((refund) => refund.status === 'PENDING_APPROVAL').length,
+      certsExpiring: db.certs.filter(
+        (cert) =>
+          withinScope(actor, cert.merchantId) &&
+          (cert.status === 'EXPIRED' || cert.status === 'ROTATING'),
+      ).length,
+      pendingRefunds: db.refunds.filter(
+        (refund) =>
+          refund.status === 'CREATED' &&
+          withinScope(actor, db.orders.find((order) => order.outTradeNo === refund.outTradeNo)?.merchantId ?? -1),
+      ).length,
     },
   }
+  return ok(result, req)
 }
 
-/* ------------------------------------------------------------------ */
-/* 各模块 handler                                                      */
-/* ------------------------------------------------------------------ */
-
-type Handler = (req: MockRequest) => MockResponsePayload
-
-/* ---- 认证 ---- */
-
-function handleLogin(req: MockRequest): MockResponsePayload {
-  const db = getDb()
-  const username = str(req.body, 'username').trim()
-  const password = str(req.body, 'password')
-  if (!username || !password) return fail(10001, req)
-  const user = db.users.find((item) => item.username === username)
-  if (!user) return fail(10009, req)
-  if (user.status === 'DISABLED') return fail(10010, req)
-  if (password !== DEMO_PASSWORD && password !== '123456') return fail(10009, req)
-
-  const mfaRequired = user.mfaBound || username === 'admin'
-  if (mfaRequired) {
-    const challengeToken = newToken('mfa')
-    mfaChallenges.set(challengeToken, { username, expiresAt: Date.now() + CHALLENGE_TTL_MS })
-    return ok(
-      { requiresMfa: true, challengeToken, accessToken: null, refreshToken: null, expiresIn: null },
-      req,
-    )
-  }
-  return ok(issueTokens(username), req)
+function batchMerchantId(db: MockDb, batchId: number): number {
+  return db.batches.find((batch) => batch.id === batchId)?.merchantId ?? -1
 }
-
-function issueTokens(username: string): {
-  requiresMfa: boolean
-  challengeToken: null
-  accessToken: string
-  refreshToken: string
-  expiresIn: number
-} {
-  const accessToken = newToken('at')
-  const refreshToken = newToken('rt')
-  accessSessions.set(accessToken, { username, expiresAt: Date.now() + ACCESS_TTL_MS })
-  refreshSessions.set(refreshToken, { username })
-  return {
-    requiresMfa: false,
-    challengeToken: null,
-    accessToken,
-    refreshToken,
-    expiresIn: Math.floor(ACCESS_TTL_MS / 1000),
-  }
-}
-
-const handleMfaVerify: Handler = (req) => {
-  const challengeToken = str(req.body, 'challengeToken')
-  const code = str(req.body, 'code')
-  const challenge = mfaChallenges.get(challengeToken)
-  if (!challenge || challenge.expiresAt < Date.now()) return fail(10008, req, '动态验证码已过期，请重新登录')
-  if (code !== DEMO_MFA_CODE) return fail(10008, req)
-  mfaChallenges.delete(challengeToken)
-  return ok(issueTokens(challenge.username), req)
-}
-
-const handleRefresh: Handler = (req) => {
-  const refreshToken = str(req.body, 'refreshToken')
-  const session = refreshSessions.get(refreshToken)
-  if (!session) return fail(10005, req)
-  refreshSessions.delete(refreshToken)
-  return ok(issueTokens(session.username), req)
-}
-
-const handleLogout: Handler = (req) => {
-  const token = bearer(req)
-  if (token) accessSessions.delete(token)
-  return ok(null, req)
-}
-
-const handleMe: Handler = (req) => {
-  const actor = resolveActor(req)
-  if (!actor) return fail(10004, req)
-  return ok(buildCurrentUser(getDb(), actor.user), req)
-}
-
-const handleChangePassword: Handler = (req) => {
-  const actor = resolveActor(req)
-  if (!actor) return fail(10004, req)
-  const oldPassword = str(req.body, 'oldPassword')
-  const newPassword = str(req.body, 'newPassword')
-  if (!oldPassword || !newPassword) return fail(10001, req)
-  if (newPassword.length < 8) return fail(10001, req, '新密码至少 8 位')
-  if (oldPassword !== DEMO_PASSWORD && oldPassword !== '123456') return fail(10011, req)
-  return ok(null, req)
-}
-
-const handleMfaBind: Handler = (req) => {
-  const actor = resolveActor(req)
-  if (!actor) return fail(10004, req)
-  const secretBase32 = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
-  return ok(
-    {
-      secretBase32,
-      otpauthUri: `otpauth://totp/%E5%BE%AE%E4%BF%A1%E6%94%AF%E4%BB%98%E5%90%8E%E5%8F%B0:${actor.username}?secret=${secretBase32}&issuer=WXMC`,
-    },
-    req,
-  )
-}
-
-const handleMfaBindConfirm: Handler = (req) => {
-  const actor = resolveActor(req)
-  if (!actor) return fail(10004, req)
-  if (str(req.body, 'code') !== DEMO_MFA_CODE) return fail(10008, req)
-  return ok(null, req)
-}
-
-/* ---- 订单 ---- */
-
-function orderAmounts(order: OrderRecord) {
-  return {
-    totalCents: order.totalCents,
-    paidCents: order.paidCents,
-    refundedCents: order.refundedCents,
-    feeCents: order.feeCents,
-    netCents: order.paidCents - order.refundedCents - order.feeCents,
-  }
-}
-
-function toOrderSummary(order: OrderRecord) {
-  return {
-    outTradeNo: order.outTradeNo,
-    transactionId: order.transactionId,
-    merchantId: order.merchantId,
-    merchantName: order.merchantName,
-    storeId: order.storeId,
-    storeName: order.storeName,
-    status: order.status,
-    payMethod: order.payMethod,
-    description: order.description,
-    amounts: orderAmounts(order),
-    payerOpenId: order.payerOpenId,
-    createdAt: order.createdAt,
-    paidAt: order.paidAt,
-    dataSource: order.dataSource,
-    reconcileStatus: order.reconcileStatus,
-  }
-}
-
-const listOrders: Handler = (req) => {
-  const db = getDb()
-  const { status, merchantId, storeId, outTradeNo, transactionId, from, to } = req.query
-  const minAmount = req.query.minAmountCents ? Number(req.query.minAmountCents) : null
-  const maxAmount = req.query.maxAmountCents ? Number(req.query.maxAmountCents) : null
-
-  const filtered = db.orders
-    .filter((order) => (status ? order.status === status : true))
-    .filter((order) => (merchantId ? order.merchantId === merchantId : true))
-    .filter((order) => (storeId ? order.storeId === storeId : true))
-    .filter((order) => (outTradeNo ? order.outTradeNo.includes(outTradeNo) : true))
-    .filter((order) => (transactionId ? (order.transactionId ?? '').includes(transactionId) : true))
-    .filter((order) => inDateRange(order.createdAt, from, to))
-    .filter((order) => (minAmount === null ? true : order.totalCents >= minAmount))
-    .filter((order) => (maxAmount === null ? true : order.totalCents <= maxAmount))
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-
-  const page = paginate(filtered, req.query)
-  return ok({ items: page.items.map(toOrderSummary), nextCursor: page.nextCursor }, req)
-}
-
-const getOrder: Handler = (req) => {
-  const db = getDb()
-  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
-  if (!order) return fail(30001, req)
-  const refunds = db.refunds.filter((refund) => refund.outTradeNo === order.outTradeNo)
-  const detail: OrderDetail = {
-    ...toOrderSummary(order),
-    expireAt: order.expireAt,
-    closedReason: order.closedReason,
-    prepayId: order.prepayId,
-    stateLogs: [...order.stateLogs].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
-    refunds,
-    channelRawPayload: order.channelRawPayload,
-    reconcileBatchId: order.reconcileBatchId,
-  }
-  return ok(detail, req)
-}
-
-const createOrder: Handler = (req) => {
-  const db = getDb()
-  const merchantId = str(req.body, 'merchantId')
-  const amountCents = num(req.body, 'amountCents')
-  const payMethod = str(req.body, 'payMethod')
-  const description = str(req.body, 'description')
-  if (!merchantId || amountCents === null || !payMethod || !description) return fail(10001, req)
-  if (amountCents <= 0) return fail(30004, req)
-  const merchant = db.merchants.find((item) => item.id === merchantId)
-  if (!merchant) return fail(20001, req)
-  if (merchant.status !== 'ENABLED') return fail(20002, req)
-  const storeId = str(req.body, 'storeId')
-  const store = merchant.stores.find((item) => item.id === storeId) ?? merchant.stores[0]
-  const now = new Date().toISOString()
-  const outTradeNo = `T${now.slice(0, 10).replace(/-/g, '')}${String(db.orders.length + 1).padStart(6, '0')}`
-  const record: OrderRecord = {
-    outTradeNo,
-    transactionId: null,
-    merchantId,
-    merchantName: merchant.merchantName,
-    storeId: store?.id ?? null,
-    storeName: store?.name ?? null,
-    status: 'CREATED',
-    payMethod: payMethod as OrderRecord['payMethod'],
-    description,
-    totalCents: amountCents,
-    paidCents: 0,
-    refundedCents: 0,
-    feeCents: 0,
-    payerOpenId: str(req.body, 'payerOpenId') || null,
-    createdAt: now,
-    paidAt: null,
-    expireAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
-    closedReason: null,
-    prepayId: `wx${fakeHash(outTradeNo).slice(0, 16)}`,
-    dataSource: ['MANUAL'],
-    reconcileStatus: 'NOT_RECONCILED',
-    reconcileBatchId: null,
-    stateLogs: [
-      {
-        id: `${outTradeNo}-1`,
-        fromStatus: null,
-        toStatus: 'CREATED',
-        source: 'MANUAL',
-        operator: resolveActor(req)?.username ?? 'system',
-        remark: '后台创建订单',
-        createdAt: now,
-      },
-    ],
-    channelRawPayload: null,
-  }
-  db.orders.unshift(record)
-  return ok(
-    {
-      outTradeNo,
-      prepayId: record.prepayId,
-      codeUrl: `weixin://wxpay/bizpayurl?pr=${fakeHash(outTradeNo).slice(0, 10)}`,
-      status: 'CREATED',
-      expireAt: record.expireAt,
-    },
-    req,
-  )
-}
-
-const closeOrder: Handler = (req) => {
-  const db = getDb()
-  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
-  if (!order) return fail(30001, req)
-  if (order.status === 'PAID' || order.status === 'REFUNDED' || order.status === 'REFUNDING') {
-    return fail(30003, req)
-  }
-  if (order.status === 'CLOSED') return fail(30002, req)
-  const reason = str(req.body, 'reason') || '人工关单'
-  order.status = 'CLOSED'
-  order.closedReason = reason
-  order.stateLogs.push({
-    id: `${order.outTradeNo}-close${order.stateLogs.length}`,
-    fromStatus: 'PAYING',
-    toStatus: 'CLOSED',
-    source: 'MANUAL',
-    operator: resolveActor(req)?.username ?? 'system',
-    remark: reason,
-    createdAt: new Date().toISOString(),
-  })
-  return ok(null, req)
-}
-
-const queryOrder: Handler = (req) => {
-  const db = getDb()
-  const order = db.orders.find((item) => item.outTradeNo === req.params.outTradeNo)
-  if (!order) return fail(30001, req)
-  const now = new Date().toISOString()
-  if (order.status === 'PAYING' || order.status === 'CREATED') {
-    // 模拟「回调丢失、主动查单补齐」
-    order.status = 'PAID'
-    order.paidCents = order.totalCents
-    order.paidAt = now
-    order.transactionId = `42000${fakeHash(order.outTradeNo).slice(0, 16).toUpperCase()}`
-    order.feeCents = Math.round((order.totalCents * 60) / 10000)
-    order.dataSource = Array.from(new Set([...order.dataSource, 'QUERY']))
-    order.stateLogs.push({
-      id: `${order.outTradeNo}-query${order.stateLogs.length}`,
-      fromStatus: 'PAYING',
-      toStatus: 'PAID',
-      source: 'QUERY',
-      operator: 'system',
-      remark: '主动查单发现渠道已支付，本地修正为 PAID',
-      createdAt: now,
-    })
-  }
-  return ok(
-    {
-      outTradeNo: order.outTradeNo,
-      status: order.status,
-      transactionId: order.transactionId,
-      paidAt: order.paidAt,
-      queriedAt: now,
-      message: `渠道返回 trade_state=${order.status === 'PAID' ? 'SUCCESS' : order.status}`,
-    },
-    req,
-  )
-}
-
-/* ---- 退款 ---- */
-
-const listRefunds: Handler = (req) => {
-  const db = getDb()
-  const { status, merchantId, outRefundNo, outTradeNo, from, to } = req.query
-  const filtered = db.refunds
-    .filter((refund) => (status ? refund.status === status : true))
-    .filter((refund) => (merchantId ? refund.merchantId === merchantId : true))
-    .filter((refund) => (outRefundNo ? refund.outRefundNo.includes(outRefundNo) : true))
-    .filter((refund) => (outTradeNo ? refund.outTradeNo.includes(outTradeNo) : true))
-    .filter((refund) => inDateRange(refund.createdAt, from, to))
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
-  const page = paginate(filtered, req.query)
-  return ok(page, req)
-}
-
-const createRefund: Handler = (req) => {
-  const db = getDb()
-  const outTradeNo = str(req.body, 'outTradeNo')
-  const amountCents = num(req.body, 'amountCents')
-  const reason = str(req.body, 'reason')
-  if (!outTradeNo || amountCents === null || !reason) return fail(10001, req)
-  if (amountCents <= 0) return fail(40006, req)
-  const order = db.orders.find((item) => item.outTradeNo === outTradeNo)
-  if (!order) return fail(30001, req)
-  if (order.status !== 'PAID' && order.status !== 'REFUNDING') return fail(30002, req)
-  const remaining = order.totalCents - order.refundedCents
-  if (amountCents > remaining) return fail(40002, req, `最多可退 ${remaining} 分`)
-
-  const requiresApproval = amountCents > 500000
-  const outRefundNo = `R${outTradeNo.slice(1)}${String(db.refunds.length + 1).padStart(3, '0')}`
-  db.refunds.unshift({
-    outRefundNo,
-    outTradeNo,
-    merchantId: order.merchantId,
-    merchantName: order.merchantName,
-    status: requiresApproval ? 'PENDING_APPROVAL' : 'PROCESSING',
-    amountCents,
-    reason,
-    requiresApproval,
-    createdBy: resolveActor(req)?.username ?? 'system',
-    approvedBy: null,
-    createdAt: new Date().toISOString(),
-    finishedAt: null,
-  })
-  return ok(
-    { outRefundNo, status: requiresApproval ? 'PENDING_APPROVAL' : 'PROCESSING', requiresApproval },
-    req,
-  )
-}
-
-const approveRefund: Handler = (req) => {
-  const db = getDb()
-  const refund = db.refunds.find((item) => item.outRefundNo === req.params.outRefundNo)
-  if (!refund) return fail(40001, req)
-  if (refund.status !== 'PENDING_APPROVAL') return fail(40004, req)
-  const actor = resolveActor(req)?.username ?? 'system'
-  // 双人复核：创建人不能自己批
-  if (actor === refund.createdBy) return fail(40005, req)
-  const note = str(req.body, 'note')
-  if (!note) return fail(10001, req, '复核意见不能为空')
-
-  refund.status = 'SUCCESS'
-  refund.approvedBy = actor
-  refund.finishedAt = new Date().toISOString()
-
-  const order = db.orders.find((item) => item.outTradeNo === refund.outTradeNo)
-  if (order) {
-    order.refundedCents += refund.amountCents
-    order.status = order.refundedCents >= order.totalCents ? 'REFUNDED' : 'REFUNDING'
-    order.stateLogs.push({
-      id: `${order.outTradeNo}-approve${order.stateLogs.length}`,
-      fromStatus: 'PAID',
-      toStatus: order.status,
-      source: 'MANUAL',
-      operator: actor,
-      remark: `退款 ${refund.outRefundNo} 复核通过：${note}`,
-      createdAt: refund.finishedAt,
-    })
-  }
-  return ok(null, req)
-}
-
-const queryRefund: Handler = (req) => {
-  const db = getDb()
-  const refund = db.refunds.find((item) => item.outRefundNo === req.params.outRefundNo)
-  if (!refund) return fail(40001, req)
-  const now = new Date().toISOString()
-  if (refund.status === 'PROCESSING') {
-    refund.status = 'SUCCESS'
-    refund.finishedAt = now
-    const order = db.orders.find((item) => item.outTradeNo === refund.outTradeNo)
-    if (order) {
-      order.refundedCents += refund.amountCents
-      order.status = order.refundedCents >= order.totalCents ? 'REFUNDED' : 'REFUNDING'
-    }
-  }
-  return ok(
-    {
-      outRefundNo: refund.outRefundNo,
-      status: refund.status,
-      amountCents: refund.amountCents,
-      queriedAt: now,
-      message: `渠道返回 refund_status=${refund.status === 'SUCCESS' ? 'SUCCESS' : refund.status}`,
-    },
-    req,
-  )
-}
-
-/* ---- 商户与证书 ---- */
-
-const listMerchants: Handler = (req) => {
-  const db = getDb()
-  const { status, keyword } = req.query
-  const filtered = db.merchants
-    .filter((merchant) => (status ? merchant.status === status : true))
-    .filter((merchant) =>
-      keyword
-        ? merchant.merchantName.includes(keyword) ||
-          merchant.merchantNo.includes(keyword) ||
-          (merchant.contactName ?? '').includes(keyword)
-        : true,
-    )
-    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
-  const page = paginate(filtered, req.query)
-  const items: Merchant[] = page.items.map((merchant) => ({
-    id: merchant.id,
-    merchantNo: merchant.merchantNo,
-    merchantName: merchant.merchantName,
-    merchantType: merchant.merchantType,
-    status: merchant.status,
-    appId: merchant.appId,
-    subAppId: merchant.subAppId,
-    subAppIdBound: merchant.subAppIdBound,
-    feeRateBp: merchant.feeRateBp,
-    updatedAt: merchant.updatedAt,
-  }))
-  return ok({ items, nextCursor: page.nextCursor }, req)
-}
-
-const createMerchant: Handler = (req) => {
-  const db = getDb()
-  const merchantNo = str(req.body, 'merchantNo').trim()
-  const merchantName = str(req.body, 'merchantName').trim()
-  const merchantType = str(req.body, 'merchantType')
-  const feeRateBp = num(req.body, 'feeRateBp')
-  if (!merchantNo || !merchantName || !merchantType || feeRateBp === null) return fail(10001, req)
-  if (db.merchants.some((merchant) => merchant.merchantNo === merchantNo)) return fail(20003, req)
-
-  const id = `M${String(db.merchants.length + 1).padStart(4, '0')}`
-  db.merchants.unshift({
-    id,
-    merchantNo,
-    merchantName,
-    merchantType: merchantType as Merchant['merchantType'],
-    status: 'PENDING',
-    appId: str(req.body, 'appId') || null,
-    subAppId: null,
-    subAppIdBound: false,
-    feeRateBp,
-    updatedAt: new Date().toISOString(),
-    parentMerchantId: str(req.body, 'parentMerchantId') || null,
-    contactName: str(req.body, 'contactName') || null,
-    createdAt: new Date().toISOString(),
-    todayAmountCents: 0,
-    monthAmountCents: 0,
-    stores: [],
-  })
-  return ok({ id, merchantNo, merchantName, status: 'PENDING' }, req)
-}
-
-const getMerchant: Handler = (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  const detail: MerchantDetail = {
-    id: merchant.id,
-    merchantNo: merchant.merchantNo,
-    merchantName: merchant.merchantName,
-    merchantType: merchant.merchantType,
-    status: merchant.status,
-    appId: merchant.appId,
-    subAppId: merchant.subAppId,
-    subAppIdBound: merchant.subAppIdBound,
-    feeRateBp: merchant.feeRateBp,
-    updatedAt: merchant.updatedAt,
-    parentMerchantId: merchant.parentMerchantId,
-    contactName: merchant.contactName,
-    createdAt: merchant.createdAt,
-    certCount: db.certs.filter((cert) => cert.merchantId === merchant.id).length,
-    todayAmountCents: merchant.todayAmountCents,
-    monthAmountCents: merchant.monthAmountCents,
-  }
-  return ok(detail, req)
-}
-
-const patchMerchant: Handler = (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  const feeRateBp = num(req.body, 'feeRateBp')
-  if (feeRateBp !== null) {
-    if (feeRateBp < 0 || feeRateBp > 10000) return fail(10001, req, '费率必须在 0~10000 基点之间')
-    merchant.feeRateBp = feeRateBp
-  }
-  const contactName = str(req.body, 'contactName')
-  if (contactName) merchant.contactName = contactName
-  merchant.updatedAt = new Date().toISOString()
-  return ok({ id: merchant.id, feeRateBp: merchant.feeRateBp, contactName: merchant.contactName }, req)
-}
-
-const toggleMerchant = (enable: boolean): Handler => (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  if (enable) {
-    merchant.status = 'ENABLED'
-  } else {
-    const reason = str(req.body, 'reason')
-    if (!reason) return fail(10001, req, '停用原因必填')
-    merchant.status = 'DISABLED'
-  }
-  merchant.updatedAt = new Date().toISOString()
-  return ok({ id: merchant.id, status: merchant.status }, req)
-}
-
-const bindSubAppId: Handler = (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  const subAppId = str(req.body, 'subAppId').trim()
-  if (!/^wx[0-9a-f]{16}$/i.test(subAppId)) return fail(10001, req, '子商户 AppID 格式不正确（wx + 16 位十六进制）')
-  if (db.merchants.some((item) => item.id !== merchant.id && item.subAppId === subAppId)) {
-    return fail(20004, req)
-  }
-  merchant.subAppId = subAppId
-  merchant.subAppIdBound = true
-  merchant.updatedAt = new Date().toISOString()
-  return ok({ id: merchant.id, subAppId, subAppIdBound: true }, req)
-}
-
-const listMerchantCerts: Handler = (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  const items: MerchantCert[] = db.certs
-    .filter((cert) => cert.merchantId === merchant.id)
-    .map((cert) => ({
-      id: cert.id,
-      serialNo: cert.serialNo,
-      status: cert.status,
-      notBefore: cert.notBefore,
-      notAfter: cert.notAfter,
-      createdAt: cert.createdAt,
-    }))
-  return ok(items, req)
-}
-
-const createMerchantCert: Handler = (req) => {
-  const db = getDb()
-  const merchant = db.merchants.find((item) => item.id === req.params.id)
-  if (!merchant) return fail(20001, req)
-  const serialNo = str(req.body, 'serialNo').trim()
-  const privateKeyPem = str(req.body, 'privateKeyPem')
-  const notBefore = str(req.body, 'notBefore')
-  const notAfter = str(req.body, 'notAfter')
-  if (!serialNo || !privateKeyPem || !notBefore || !notAfter) return fail(10001, req)
-  if (!privateKeyPem.includes('PRIVATE KEY')) return fail(20008, req)
-  if (db.certs.some((cert) => cert.serialNo === serialNo)) return fail(20007, req)
-  const cert = {
-    id: `C${String(db.certs.length + 1).padStart(3, '0')}`,
-    merchantId: merchant.id,
-    serialNo,
-    status: certStatusOf(notAfter),
-    notBefore,
-    notAfter,
-    createdAt: new Date().toISOString(),
-  }
-  db.certs.push(cert)
-  return ok(cert, req)
-}
-
-const rotateCert: Handler = (req) => {
-  const db = getDb()
-  const cert = db.certs.find((item) => item.id === req.params.certId)
-  if (!cert) return fail(20005, req)
-  cert.status = 'ACTIVE'
-  cert.serialNo = fakeHash(`${cert.id}${Date.now()}`).toUpperCase()
-  cert.notBefore = new Date().toISOString()
-  cert.notAfter = new Date(Date.now() + 365 * 86400000).toISOString()
-  return ok(cert, req)
-}
-
-const revokeCert: Handler = (req) => {
-  const db = getDb()
-  const cert = db.certs.find((item) => item.id === req.params.certId)
-  if (!cert) return fail(20005, req)
-  if (!str(req.body, 'reason')) return fail(10001, req, '吊销原因必填')
-  cert.status = 'REVOKED'
-  return ok(null, req)
-}
-
-const listPlatformCerts: Handler = (req) => ok(getDb().platformCerts, req)
-
-/* ---- 对账 ---- */
-
-const listBatches: Handler = (req) => {
-  const db = getDb()
-  const date = req.query.date
-  const items: ReconcileBatch[] = db.batches
-    .filter((batch) => (date ? batch.billDate === date : true))
-    .map((batch) => ({
-      id: batch.id,
-      merchantId: batch.merchantId,
-      merchantName: batch.merchantName,
-      billType: batch.billType,
-      billDate: batch.billDate,
-      status: batch.status,
-      totalCount: batch.totalCount,
-      totalAmountCents: batch.totalAmountCents,
-      fileHash: batch.fileHash,
-      createdAt: batch.createdAt,
-    }))
-  return ok(items, req)
-}
-
-const runReconcile: Handler = (req) => {
-  const db = getDb()
-  const date = str(req.body, 'date')
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail(10001, req, '日期格式应为 YYYY-MM-DD')
-  if (db.batches.some((batch) => batch.billDate === date && batch.status === 'RUNNING')) {
-    return fail(50002, req)
-  }
-  const merchant = db.merchants.find((item) => item.status === 'ENABLED')
-  if (merchant && !db.batches.some((batch) => batch.billDate === date)) {
-    db.batches.unshift({
-      id: `B${date.replace(/-/g, '')}${merchant.id}`,
-      merchantId: merchant.id,
-      merchantName: merchant.merchantName,
-      billType: 'TRANSACTION',
-      billDate: date,
-      status: 'RUNNING',
-      totalCount: 0,
-      totalAmountCents: 0,
-      fileHash: fakeHash(date),
-      createdAt: new Date().toISOString(),
-      matchedCount: 0,
-      matchedAmountCents: 0,
-      diffCount: 0,
-      assetLossRiskCount: 0,
-      finishedAt: null,
-    })
-  }
-  return ok({ taskId: `TASK${Date.now().toString().slice(-8)}`, queuedAt: new Date().toISOString() }, req)
-}
-
-const getBatch: Handler = (req) => {
-  const db = getDb()
-  const batch = db.batches.find((item) => item.id === req.params.id)
-  if (!batch) return fail(50001, req)
-  const batchDiffs = db.diffs.filter((diff) => diff.batchId === batch.id)
-  const summary: ReconcileBatchDetail = {
-    ...batch,
-    diffSummary: (Object.keys(diffCodeLabels) as DiffCode[]).map((code) => ({
-      diffCode: code,
-      count: batchDiffs.filter((diff) => diff.diffCode === code).length,
-      assetLossRisk: diffCodeLabels[code].risk,
-    })),
-  }
-  return ok(summary, req)
-}
-
-const diffCodeLabels: Record<DiffCode, { label: string; risk: boolean }> = {
-  D01: { label: '长款：渠道有、本地无', risk: false },
-  D02: { label: '短款：本地有、渠道无', risk: true },
-  D03: { label: '金额不符', risk: true },
-  D04: { label: '状态不符', risk: false },
-  D05: { label: '退款差异', risk: true },
-  D06: { label: '手续费不符', risk: true },
-  D07: { label: '重复记录', risk: false },
-}
-
-const listDiffs: Handler = (req) => {
-  const db = getDb()
-  const batch = db.batches.find((item) => item.id === req.params.id)
-  if (!batch) return fail(50001, req)
-  const { code, status } = req.query
-  const items: ReconcileDiff[] = db.diffs
-    .filter((diff) => diff.batchId === batch.id)
-    .filter((diff) => (code ? diff.diffCode === code : true))
-    .filter((diff) => (status ? diff.status === status : true))
-    .map(toDiffView)
-  return ok(items, req)
-}
-
-function toDiffView(diff: DiffRecord): ReconcileDiff {
-  return {
-    id: diff.id,
-    diffCode: diff.diffCode,
-    diffCodeLabel: diff.diffCodeLabel,
-    outTradeNo: diff.outTradeNo,
-    outRefundNo: diff.outRefundNo,
-    channelTxnId: diff.channelTxnId,
-    localAmountCents: diff.localAmountCents,
-    channelAmountCents: diff.channelAmountCents,
-    amountGapCents: diff.amountGapCents,
-    detail: diff.detail,
-    status: diff.status,
-    assetLossRisk: diff.assetLossRisk,
-  }
-}
-
-const ALLOWED_ACTIONS: Record<DiffCode, DiffHandleAction[]> = {
-  D01: ['REBUILD_ORDER', 'IGNORE'],
-  D02: ['SYNC_STATUS', 'FREEZE', 'IGNORE'],
-  D03: ['FREEZE'],
-  D04: ['SYNC_STATUS', 'IGNORE'],
-  D05: ['SYNC_STATUS', 'FREEZE', 'IGNORE'],
-  D06: ['SYNC_STATUS', 'IGNORE'],
-  D07: ['MARK_DUPLICATE', 'IGNORE'],
-}
-
-const handleDiff: Handler = (req) => {
-  const db = getDb()
-  const diff = db.diffs.find((item) => item.id === req.params.id)
-  if (!diff) return fail(50001, req)
-  if (diff.status === 'RESOLVED' || diff.status === 'IGNORED') return fail(50003, req)
-  const action = str(req.body, 'action') as DiffHandleAction
-  const note = str(req.body, 'note').trim()
-  if (!action || !note) return fail(10001, req, '处理动作与备注必填')
-  const allowed = ALLOWED_ACTIONS[diff.diffCode]
-  if (!allowed.includes(action)) {
-    return fail(50003, req, `${diff.diffCode} 不支持动作 ${action}，可选：${allowed.join('/')}`)
-  }
-  diff.status = action === 'IGNORE' ? 'IGNORED' : 'RESOLVED'
-  diff.detail = `${diff.detail}｜处理：${action}（${resolveActor(req)?.username ?? 'system'}）备注：${note}`
-  return ok(toDiffView(diff), req)
-}
-
-const downloadReport: Handler = (req) => {
-  const db = getDb()
-  const batch = db.batches.find((item) => item.id === req.params.id)
-  if (!batch) return fail(50001, req)
-  const rows = db.diffs.filter((diff) => diff.batchId === batch.id)
-  const header = '差异码,差异类型,商户订单号,渠道单号,本地金额(分),渠道金额(分),差额(分),状态,资损风险'
-  const body = rows
-    .map((diff) =>
-      [
-        diff.diffCode,
-        diff.diffCodeLabel,
-        diff.outTradeNo ?? '',
-        diff.channelTxnId ?? '',
-        diff.localAmountCents ?? '',
-        diff.channelAmountCents ?? '',
-        diff.amountGapCents ?? '',
-        diff.status,
-        diff.assetLossRisk ? '是' : '否',
-      ]
-        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
-        .join(','),
-    )
-    .join('\r\n')
-  const csv = `\uFEFF${header}\r\n${body}\r\n`
-  return {
-    status: 200,
-    body: csv,
-    headers: {
-      'content-type': 'text/csv;charset=utf-8',
-      'content-disposition': `attachment; filename="recon-${batch.id}.csv"`,
-    },
-  }
-}
-
-/* ---- 报表 ---- */
-
-const dashboard: Handler = (req) => ok(buildDashboard(getDb()), req)
 
 const dailyReport: Handler = (req) => {
   const db = getDb()
-  const { from, to, merchantId, storeId } = req.query
-  const paid = paidOrders(db)
-    .filter((order) => inDateRange(order.paidAt ?? order.createdAt, from, to))
-    .filter((order) => (merchantId ? order.merchantId === merchantId : true))
-    .filter((order) => (storeId ? order.storeId === storeId : true))
+  const actor = resolveActor(req)
+  const from = req.query.from
+  const to = req.query.to
+  if (!from || !to) return fail('10001', req, 'from 与 to 必填（YYYY-MM-DD）')
+  if (from > to) return fail('60001', req)
+  const merchantFilter = req.query.merchantId ? Number(req.query.merchantId) : null
+  const storeFilter = req.query.storeId ? Number(req.query.storeId) : null
 
-  const groups = new Map<string, DailyReportRow>()
+  const paid = scopedPaidOrders(db, actor)
+    .filter((order) => {
+      const date = dayKey(order.paidAt ?? order.createdAt)
+      return date >= from && date <= to
+    })
+    .filter((order) => (merchantFilter !== null ? order.merchantId === merchantFilter : true))
+    .filter((order) => (storeFilter !== null ? order.storeId === storeFilter : true))
+
+  const groups = new Map<string, DailyRow>()
   paid.forEach((order) => {
     const statDate = dayKey(order.paidAt ?? order.createdAt)
     const key = `${statDate}|${order.merchantId}|${order.storeId ?? ''}`
@@ -1071,10 +1376,8 @@ const dailyReport: Handler = (req) => {
       groups.get(key) ??
       ({
         statDate,
-        merchantId: order.merchantId,
-        merchantName: order.merchantName,
+        merchantId: String(order.merchantId),
         storeId: order.storeId,
-        storeName: order.storeName,
         transactionAmountCents: 0,
         refundAmountCents: 0,
         feeAmountCents: 0,
@@ -1082,22 +1385,25 @@ const dailyReport: Handler = (req) => {
         netSettlementAmountCents: 0,
         orderCount: 0,
         refundCount: 0,
-        refundRate: 0,
-      } satisfies DailyReportRow)
-    current.transactionAmountCents += order.paidCents
-    current.feeAmountCents += order.feeCents
+        refundRate: '0.00%',
+      } satisfies DailyRow)
+    current.transactionAmountCents += order.paidAmountCents
+    current.feeAmountCents += order.feeAmountCents
     current.orderCount += 1
     groups.set(key, current)
   })
 
   db.refunds
     .filter((refund) => refund.status === 'SUCCESS')
-    .filter((refund) => inDateRange(refund.finishedAt ?? refund.createdAt, from, to))
-    .filter((refund) => (merchantId ? refund.merchantId === merchantId : true))
     .forEach((refund) => {
       const order = db.orders.find((item) => item.outTradeNo === refund.outTradeNo)
+      if (!order) return
+      if (!withinScope(actor, order.merchantId)) return
       const statDate = dayKey(refund.finishedAt ?? refund.createdAt)
-      const key = `${statDate}|${refund.merchantId}|${order?.storeId ?? ''}`
+      if (statDate < from || statDate > to) return
+      if (merchantFilter !== null && order.merchantId !== merchantFilter) return
+      if (storeFilter !== null && order.storeId !== storeFilter) return
+      const key = `${statDate}|${order.merchantId}|${order.storeId ?? ''}`
       const current = groups.get(key)
       if (!current) return
       current.refundAmountCents += refund.amountCents
@@ -1109,135 +1415,176 @@ const dailyReport: Handler = (req) => {
       ...row,
       netReceivedAmountCents: row.transactionAmountCents - row.refundAmountCents,
       netSettlementAmountCents: row.transactionAmountCents - row.refundAmountCents - row.feeAmountCents,
-      refundRate:
-        row.transactionAmountCents === 0 ? 0 : row.refundAmountCents / row.transactionAmountCents,
+      refundRate: percentString(row.refundAmountCents, row.transactionAmountCents),
     }))
     .sort((a, b) => (a.statDate < b.statDate ? 1 : a.statDate > b.statDate ? -1 : 0))
 
   return ok(rows, req)
 }
 
-/* ---- 用户与角色 ---- */
+const exportDailyReport: Handler = (req) => {
+  const generated = dailyReport(req)
+  const payload = generated.body as { data: DailyRow[] }
+  const rows = payload.data
+  const header = '统计日期,商户ID,门店ID,交易金额(分),退款金额(分),手续费(分),净入账(分),净结算(分),交易笔数,退款笔数,退款率'
+  const body = rows
+    .map((row) =>
+      [
+        row.statDate,
+        row.merchantId,
+        row.storeId ?? '',
+        row.transactionAmountCents,
+        row.refundAmountCents,
+        row.feeAmountCents,
+        row.netReceivedAmountCents,
+        row.netSettlementAmountCents,
+        row.orderCount,
+        row.refundCount,
+        row.refundRate,
+      ]
+        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+        .join(','),
+    )
+    .join('\r\n')
+  return {
+    status: 200,
+    body: `\uFEFF${header}\r\n${body}\r\n`,
+    headers: {
+      'content-type': 'text/csv;charset=utf-8',
+      'content-disposition': `attachment; filename="daily-${req.query.from}_${req.query.to}.csv"`,
+    },
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 用户 / 角色 handler                                                 */
+/* ------------------------------------------------------------------ */
 
 const listUsers: Handler = (req) => {
   const db = getDb()
-  const { keyword, status } = req.query
-  const filtered = db.users
-    .filter((user) => (status ? user.status === status : true))
-    .filter((user) =>
-      keyword ? user.username.includes(keyword) || user.displayName.includes(keyword) : true,
-    )
-  return ok(paginate(filtered, req.query), req)
+  const limitRaw = Number(req.query.limit ?? 100)
+  const offsetRaw = Number(req.query.offset ?? 0)
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(1, Math.trunc(limitRaw)), 200) : 100
+  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.trunc(offsetRaw) : 0
+  const items = db.users.slice(offset, offset + limit).map(toUserView)
+  return ok(items, req)
+}
+
+function toUserView(user: UserRecord): UserView {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    status: user.status,
+    mfaEnabled: user.mfaEnabled,
+    roles: [...user.roles],
+    permissions: [...user.permissions],
+    dataScopeType: user.dataScopeType,
+    mustChangePassword: user.mustChangePassword,
+    lastLoginAt: user.lastLoginAt,
+  }
 }
 
 const createUser: Handler = (req) => {
   const db = getDb()
   const username = str(req.body, 'username').trim()
-  const displayName = str(req.body, 'displayName').trim()
   const password = str(req.body, 'password')
-  if (!username || !displayName || !password) return fail(10001, req)
-  if (password.length < 8) return fail(10001, req, '初始密码至少 8 位')
-  if (db.users.some((user) => user.username === username)) return fail(60004, req)
-  const user: UserItem = {
-    id: `U${String(db.users.length + 1).padStart(4, '0')}`,
+  const displayName = optionalStr(req.body, 'displayName') ?? username
+  if (!username || !password) return fail('10001', req)
+  if (password.length < 8) return fail('10001', req, '初始密码至少 8 位')
+  if (db.users.some((user) => user.username === username)) return fail('10001', req, '用户名已存在')
+  const roleCodes = strArray(req.body, 'roleCodes')
+  const unknown = roleCodes.filter((code) => !db.roles.some((role) => role.code === code))
+  if (unknown.length > 0) return fail('10001', req, `角色不存在：${unknown.join(', ')}`)
+
+  const roleScope = db.roles.find((role) => role.code === roleCodes[0])?.dataScopeType ?? 'ALL'
+  const record = {
+    id: db.users.length + 1,
     username,
     displayName,
-    mobile: str(req.body, 'mobile') || null,
     status: 'ACTIVE',
-    roles: strArray(req.body, 'roles'),
-    mfaBound: false,
+    mfaEnabled: false,
+    roles: roleCodes,
+    permissions: permissionsOf(roleCodes, db.roles),
+    dataScopeType: roleScope,
+    mustChangePassword: true,
     lastLoginAt: null,
-    createdAt: new Date().toISOString(),
+    password,
+    dataScopeMerchantIds: [] as number[],
+    dataScopeStoreIds: [] as number[],
   }
-  db.users.unshift(user)
-  return ok(user, req)
+  db.users.push(record)
+  return ok(toUserView(record), req)
 }
 
-const patchUser: Handler = (req) => {
+const setUserStatus = (enable: boolean): Handler => (req) => {
   const db = getDb()
-  const user = db.users.find((item) => item.id === req.params.id)
-  if (!user) return fail(60001, req)
-  const displayName = str(req.body, 'displayName')
-  if (displayName) user.displayName = displayName
-  const mobile = str(req.body, 'mobile')
-  if (mobile) user.mobile = mobile
-  const status = str(req.body, 'status')
-  if (status) user.status = status as UserItem['status']
-  return ok(user, req)
-}
-
-const resetPassword: Handler = (req) => {
-  const db = getDb()
-  const user = db.users.find((item) => item.id === req.params.id)
-  if (!user) return fail(60001, req)
-  return ok({ tempPassword: `Wx${fakeHash(user.id).slice(0, 10)}!` }, req)
-}
-
-const assignRoles: Handler = (req) => {
-  const db = getDb()
-  const user = db.users.find((item) => item.id === req.params.id)
-  if (!user) return fail(60001, req)
-  const codes = strArray(req.body, 'roleCodes')
-  const unknown = codes.filter((code) => !db.roles.some((role) => role.code === code))
-  if (unknown.length > 0) return fail(60002, req, `角色不存在：${unknown.join(', ')}`)
-  user.roles = codes
+  const user = db.users.find((item) => item.id === Number(req.params.id))
+  if (!user) return fail('10001', req, '用户不存在')
+  if (enable) {
+    user.status = 'ACTIVE'
+  } else {
+    if (!str(req.body, 'reason')) return fail('10001', req, '停用原因必填')
+    user.status = 'DISABLED'
+  }
   return ok(null, req)
 }
 
-const listRoles: Handler = (req) => {
+const resetUserPassword: Handler = (req) => {
   const db = getDb()
-  const items: RoleItem[] = db.roles.map((role) => ({
-    code: role.code,
-    name: role.name,
-    description: role.description,
-    permissions: [...role.permissions],
-    dataScope: role.dataScope,
-    builtin: role.builtin,
-    userCount: db.users.filter((user) => user.roles.includes(role.code)).length,
-  }))
-  return ok(items, req)
+  const user = db.users.find((item) => item.id === Number(req.params.id))
+  if (!user) return fail('10001', req, '用户不存在')
+  const newPassword = str(req.body, 'newPassword')
+  if (!newPassword || newPassword.length < 8) return fail('10001', req, '新密码至少 8 位')
+  user.password = newPassword
+  user.mustChangePassword = true
+  return ok(null, req)
 }
+
+const replaceUserRoles: Handler = (req) => {
+  const db = getDb()
+  const user = db.users.find((item) => item.id === Number(req.params.id))
+  if (!user) return fail('10001', req, '用户不存在')
+  const roleCodes = strArray(req.body, 'roleCodes')
+  const unknown = roleCodes.filter((code) => !db.roles.some((role) => role.code === code))
+  if (unknown.length > 0) return fail('10001', req, `角色不存在：${unknown.join(', ')}`)
+  user.roles = roleCodes
+  user.permissions = permissionsOf(roleCodes, db.roles)
+  user.dataScopeType = db.roles.find((role) => role.code === roleCodes[0])?.dataScopeType ?? 'ALL'
+  return ok(null, req)
+}
+
+const listRoles: Handler = (req) => ok(getDb().roles, req)
 
 const createRole: Handler = (req) => {
   const db = getDb()
   const code = str(req.body, 'code').trim().toUpperCase()
-  if (!/^[A-Z][A-Z0-9_]{2,31}$/.test(code)) return fail(10001, req, '角色编码需为大写字母开头，3~32 位')
-  if (db.roles.some((role) => role.code === code)) return fail(10001, req, '角色编码已存在')
-  db.roles.push({
-    code,
-    name: str(req.body, 'name') || code,
-    description: str(req.body, 'description'),
-    permissions: strArray(req.body, 'permissions'),
-    dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
-    builtin: false,
-  })
-  return ok({ code }, req)
-}
-
-const updateRole: Handler = (req) => {
-  const db = getDb()
-  const role = db.roles.find((item) => item.code === req.params.code)
-  if (!role) return fail(60002, req)
-  if (role.builtin) return fail(10003, req, '内置角色不允许修改权限')
-  role.name = str(req.body, 'name') || role.name
-  role.description = str(req.body, 'description') || role.description
-  const permissions = strArray(req.body, 'permissions')
-  role.permissions = permissions
-  const scope = req.body.dataScope
-  if (scope && typeof scope === 'object') {
-    const scopeObj = scope as Json
-    role.dataScope = {
-      type: (str(scopeObj, 'type') || 'ALL') as CurrentUser['dataScope']['type'],
-      merchantIds: strArray(scopeObj, 'merchantIds'),
-      storeIds: strArray(scopeObj, 'storeIds'),
-    }
+  const name = str(req.body, 'name').trim()
+  if (!/^[A-Z][A-Z0-9_]{2,31}$/.test(code)) {
+    return fail('10001', req, '角色编码需为大写字母开头，3~32 位')
   }
-  return ok({ code: role.code }, req)
+  if (!name) return fail('10001', req, '角色名称必填')
+  if (db.roles.some((role) => role.code === code)) return fail('10001', req, '角色编码已存在')
+  const permissions = strArray(req.body, 'permissions')
+  const unknown = permissions.filter((code) => !db.permissions.some((item) => item.code === code))
+  if (unknown.length > 0) return fail('10001', req, `权限点不存在：${unknown.join(', ')}`)
+
+  const role: RoleView = {
+    code,
+    name,
+    description: optionalStr(req.body, 'description'),
+    permissions,
+    dataScopeType: (str(req.body, 'dataScopeType') || 'ALL') as RoleView['dataScopeType'],
+  }
+  db.roles.push(role)
+  return ok(role, req)
 }
 
 const listPermissions: Handler = (req) => ok(getDb().permissions, req)
 
-/* ---- 审计 ---- */
+/* ------------------------------------------------------------------ */
+/* 审计 handler                                                        */
+/* ------------------------------------------------------------------ */
 
 const listAudit: Handler = (req) => {
   const db = getDb()
@@ -1246,16 +1593,16 @@ const listAudit: Handler = (req) => {
     .filter((log) => (actorId ? log.actorId === actorId : true))
     .filter((log) => (action ? log.action === action : true))
     .filter((log) => (resourceType ? log.resourceType === resourceType : true))
-    .filter((log) => inDateRange(log.createdAt, from, to))
+    .filter((log) => inInstantRange(log.createdAt, from, to))
   return ok(paginate(filtered, req.query), req)
 }
 
 const verifyAudit: Handler = (req) => {
   const db = getDb()
-  const from = req.query.from
-  const to = req.query.to
-  const logs: AuditLogItem[] = [...db.auditLogs]
-    .filter((log) => inDateRange(log.createdAt, from, to))
+  const { from, to } = req.query
+  if (!from || !to) return fail('10001', req, 'from 与 to 必填（ISO-8601）')
+  const logs: AuditView[] = [...db.auditLogs]
+    .filter((log) => inInstantRange(log.createdAt, from, to))
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
   let brokenIndex: number | null = null
   for (let i = 1; i < logs.length; i += 1) {
@@ -1264,7 +1611,7 @@ const verifyAudit: Handler = (req) => {
       break
     }
   }
-  const result: AuditVerifyResult = {
+  const result: ChainView = {
     valid: brokenIndex === null,
     checkedCount: logs.length,
     brokenIndex,
@@ -1273,135 +1620,173 @@ const verifyAudit: Handler = (req) => {
   return ok(result, req)
 }
 
-/* ---- 系统 ---- */
+export const AUDIT_ACTIONS: CodeLabel[] = [
+  { code: 'AUTH_LOGIN', label: '用户登录' },
+  { code: 'ORDER_CLOSE', label: '关闭订单' },
+  { code: 'REFUND_CREATE', label: '发起退款' },
+  { code: 'REFUND_APPROVE', label: '复核退款' },
+  { code: 'MERCHANT_DISABLE', label: '停用商户' },
+  { code: 'MERCHANT_UPDATE', label: '修改商户' },
+  { code: 'CERT_IMPORT', label: '导入证书' },
+  { code: 'RECONCILE_DIFF_HANDLE', label: '处理对账差异' },
+  { code: 'ROLE_PERMISSION_REPLACE', label: '修改角色权限' },
+  { code: 'USER_PASSWORD_RESET', label: '重置用户密码' },
+  { code: 'SECRET_UPDATE', label: '更新商户密钥' },
+]
+
+const listAuditActions: Handler = (req) => ok(AUDIT_ACTIONS, req)
+
+/* ------------------------------------------------------------------ */
+/* 系统 handler                                                        */
+/* ------------------------------------------------------------------ */
 
 const health: Handler = (req) => {
   const db = getDb()
   const certAlerts = db.certs
-    .filter((cert) => cert.status === 'EXPIRING' || cert.status === 'EXPIRED')
-    .map((cert) => {
-      const merchant = db.merchants.find((item) => item.id === cert.merchantId)
-      return {
-        merchantId: cert.merchantId,
-        merchantName: merchant?.merchantName ?? '未知商户',
-        serialNo: cert.serialNo,
-        notAfter: cert.notAfter,
-        daysLeft: Math.round((new Date(cert.notAfter).valueOf() - Date.now()) / 86400000),
-      }
-    })
-  const result: SystemHealth = {
-    version: '0.1.0',
-    uptimeSeconds: 3 * 86400 + 7814,
-    db: { status: 'UP', latencyMs: 3 },
-    redis: { status: 'UP' },
-    queueBacklog: 12,
-    openDiffs: db.diffs.filter((diff) => diff.status === 'OPEN').length,
-    stuckOrders: db.orders.filter((order) => order.status === 'PAYING').length,
-    certAlerts,
-    auditChainValid: true,
-  }
-  return ok(result, req)
+    .filter((cert) => cert.status === 'EXPIRED' || cert.status === 'ROTATING')
+    .map((cert) => ({
+      merchantId: cert.merchantId,
+      serialNo: cert.serialNo,
+      notAfter: cert.notAfter,
+      level: cert.status === 'EXPIRED' ? 2 : 1,
+    }))
+  return ok(
+    {
+      version: '0.1.0',
+      uptimeSeconds: 3 * 86400 + 7814,
+      database: { status: 'UP', latencyMs: 3 },
+      redis: { status: 'UP', latencyMs: 1 },
+      openDiffs: db.diffs.filter((diff) => diff.status === 'OPEN').length,
+      stuckOrders: db.orders.filter((order) => order.status === 'PAYING').length,
+      certAlerts,
+      auditChain: { valid: true, checkedCount: db.auditLogs.length, reason: null },
+    },
+    req,
+  )
 }
 
-const systemConfig: Handler = (req) => {
-  const items: SystemConfig = [
-    { key: 'reconcile.run.cron', value: '0 30 3 * * ?', description: '每日对账任务触发时间', secret: false, updatedAt: new Date().toISOString() },
-    { key: 'refund.approval.thresholdCents', value: '500000', description: '超过该金额（分）的退款需双人复核', secret: false, updatedAt: new Date().toISOString() },
-    { key: 'order.query.scanIntervalSeconds', value: '120', description: 'PAYING 订单主动查单间隔', secret: false, updatedAt: new Date().toISOString() },
-    { key: 'wechat.apiv3.key', value: '******', description: 'APIv3 密钥（已脱敏展示）', secret: true, updatedAt: new Date().toISOString() },
-    { key: 'audit.retentionDays', value: '365', description: '审计日志保留天数', secret: false, updatedAt: new Date().toISOString() },
-  ]
-  return ok(items, req)
-}
+const systemConfig: Handler = (req) =>
+  ok(
+    {
+      version: '0.1.0',
+      timezone: 'Asia/Shanghai',
+      currency: 'CNY',
+      pageSizeLimit: 100,
+      conventions:
+        '金额一律整数分（字段名以 Cents 结尾）；时间统一 ISO-8601 UTC，展示转 Asia/Shanghai；分页统一游标 {items,nextCursor}；错误码字符串，成功为 "0"',
+    },
+    req,
+  )
 
 /* ------------------------------------------------------------------ */
 /* 路由表                                                              */
 /* ------------------------------------------------------------------ */
 
+type Handler = (req: MockRequest) => MockResponsePayload
+
 interface RouteDef {
   method: string
   pattern: string
   handler: Handler
+  /** 需要的权限点（null 表示只需登录） */
+  permission?: string | null
 }
 
 export const ROUTES: RouteDef[] = [
+  // ---- 认证（公开）----
   { method: 'POST', pattern: '/auth/login', handler: handleLogin },
   { method: 'POST', pattern: '/auth/mfa/verify', handler: handleMfaVerify },
   { method: 'POST', pattern: '/auth/refresh', handler: handleRefresh },
-  { method: 'POST', pattern: '/auth/logout', handler: handleLogout },
-  { method: 'GET', pattern: '/auth/me', handler: handleMe },
-  { method: 'POST', pattern: '/auth/password', handler: handleChangePassword },
-  { method: 'POST', pattern: '/auth/mfa/bind', handler: handleMfaBind },
-  { method: 'POST', pattern: '/auth/mfa/bind/confirm', handler: handleMfaBindConfirm },
+  { method: 'POST', pattern: '/auth/logout', handler: handleLogout, permission: null },
+  { method: 'GET', pattern: '/auth/me', handler: handleMe, permission: null },
+  { method: 'POST', pattern: '/auth/password', handler: handleChangePassword, permission: null },
+  { method: 'POST', pattern: '/auth/mfa/bind', handler: handleMfaBind, permission: null },
+  { method: 'POST', pattern: '/auth/mfa/bind/confirm', handler: handleMfaBindConfirm, permission: null },
 
-  { method: 'GET', pattern: '/orders', handler: listOrders },
-  { method: 'POST', pattern: '/orders', handler: createOrder },
-  { method: 'GET', pattern: '/orders/:outTradeNo', handler: getOrder },
-  { method: 'POST', pattern: '/orders/:outTradeNo/close', handler: closeOrder },
-  { method: 'POST', pattern: '/orders/:outTradeNo/query', handler: queryOrder },
+  // ---- 订单 ----
+  { method: 'GET', pattern: '/orders', handler: listOrders, permission: 'order:read' },
+  { method: 'POST', pattern: '/orders', handler: createOrder, permission: 'order:fix' },
+  { method: 'GET', pattern: '/orders/:outTradeNo', handler: getOrder, permission: 'order:read' },
+  { method: 'POST', pattern: '/orders/:outTradeNo/close', handler: closeOrder, permission: 'order:fix' },
+  { method: 'POST', pattern: '/orders/:outTradeNo/query', handler: queryOrder, permission: 'order:read' },
+  { method: 'POST', pattern: '/orders/:outTradeNo/reprepay', handler: reprepayOrder, permission: 'order:fix' },
 
-  { method: 'GET', pattern: '/refunds', handler: listRefunds },
-  { method: 'POST', pattern: '/refunds', handler: createRefund },
-  { method: 'POST', pattern: '/refunds/:outRefundNo/approve', handler: approveRefund },
-  { method: 'POST', pattern: '/refunds/:outRefundNo/query', handler: queryRefund },
+  // ---- 退款 ----
+  { method: 'GET', pattern: '/refunds', handler: listRefunds, permission: 'order:read' },
+  { method: 'POST', pattern: '/refunds', handler: createRefund, permission: 'refund:create' },
+  { method: 'POST', pattern: '/refunds/:outRefundNo/approve', handler: approveRefund, permission: 'refund:approve' },
+  { method: 'POST', pattern: '/refunds/:outRefundNo/query', handler: queryRefund, permission: 'refund:create' },
 
-  { method: 'GET', pattern: '/merchants', handler: listMerchants },
-  { method: 'POST', pattern: '/merchants', handler: createMerchant },
-  { method: 'GET', pattern: '/merchants/:id', handler: getMerchant },
-  { method: 'PATCH', pattern: '/merchants/:id', handler: patchMerchant },
-  { method: 'POST', pattern: '/merchants/:id/enable', handler: toggleMerchant(true) },
-  { method: 'POST', pattern: '/merchants/:id/disable', handler: toggleMerchant(false) },
-  { method: 'POST', pattern: '/merchants/:id/sub-app-id', handler: bindSubAppId },
-  { method: 'GET', pattern: '/merchants/:id/certs', handler: listMerchantCerts },
-  { method: 'POST', pattern: '/merchants/:id/certs', handler: createMerchantCert },
-  { method: 'POST', pattern: '/certs/:certId/rotate', handler: rotateCert },
-  { method: 'POST', pattern: '/certs/:certId/revoke', handler: revokeCert },
-  { method: 'GET', pattern: '/platform-certs', handler: listPlatformCerts },
+  // ---- 商户与证书 ----
+  { method: 'GET', pattern: '/merchants', handler: listMerchants, permission: 'merchant:read' },
+  { method: 'POST', pattern: '/merchants', handler: createMerchant, permission: 'merchant:manage' },
+  { method: 'GET', pattern: '/merchants/:id', handler: getMerchant, permission: 'merchant:read' },
+  { method: 'PATCH', pattern: '/merchants/:id', handler: updateMerchant, permission: 'merchant:manage' },
+  { method: 'POST', pattern: '/merchants/:id/enable', handler: toggleMerchant(true), permission: 'merchant:manage' },
+  { method: 'POST', pattern: '/merchants/:id/disable', handler: toggleMerchant(false), permission: 'merchant:manage' },
+  { method: 'POST', pattern: '/merchants/:id/sub-app-id', handler: bindSubAppId, permission: 'merchant:manage' },
+  { method: 'GET', pattern: '/merchants/:id/certs', handler: listMerchantCerts, permission: 'merchant:read' },
+  { method: 'POST', pattern: '/merchants/:id/certs', handler: importMerchantCert, permission: 'cert:manage' },
+  { method: 'POST', pattern: '/certs/:certId/revoke', handler: revokeCert, permission: 'cert:manage' },
+  { method: 'GET', pattern: '/platform-certs', handler: listPlatformCerts, permission: 'cert:manage' },
+  { method: 'POST', pattern: '/platform-certs/refresh', handler: refreshPlatformCerts, permission: 'cert:manage' },
+  { method: 'POST', pattern: '/merchants/:id/api-v3-key', handler: setMerchantSecret('apiV3Key'), permission: 'cert:manage' },
+  { method: 'POST', pattern: '/merchants/:id/app-secret', handler: setMerchantSecret('appSecret'), permission: 'cert:manage' },
+  { method: 'GET', pattern: '/merchants/:id/secrets/status', handler: merchantSecretsStatus, permission: 'cert:manage' },
 
-  { method: 'GET', pattern: '/reconcile/batches', handler: listBatches },
-  { method: 'POST', pattern: '/reconcile/run', handler: runReconcile },
-  { method: 'GET', pattern: '/reconcile/batches/:id', handler: getBatch },
-  { method: 'GET', pattern: '/reconcile/batches/:id/diffs', handler: listDiffs },
-  { method: 'GET', pattern: '/reconcile/batches/:id/report', handler: downloadReport },
-  { method: 'POST', pattern: '/reconcile/diffs/:id/handle', handler: handleDiff },
+  // ---- 对账 ----
+  { method: 'GET', pattern: '/reconcile/batches', handler: listBatches, permission: 'reconcile:read' },
+  { method: 'POST', pattern: '/reconcile/run', handler: runReconcile, permission: 'reconcile:handle' },
+  { method: 'GET', pattern: '/reconcile/batches/:id', handler: getBatch, permission: 'reconcile:read' },
+  { method: 'GET', pattern: '/reconcile/batches/:id/diffs', handler: listDiffs, permission: 'reconcile:read' },
+  {
+    method: 'POST',
+    pattern: '/reconcile/batches/:batchId/diffs/:diffId/handle',
+    handler: handleDiff,
+    permission: 'reconcile:handle',
+  },
+  { method: 'GET', pattern: '/reconcile/actions', handler: listReconcileActions, permission: 'reconcile:read' },
+  { method: 'GET', pattern: '/reconcile/batches/:id/report', handler: downloadReport, permission: 'reconcile:read' },
 
-  { method: 'GET', pattern: '/reports/dashboard', handler: dashboard },
-  { method: 'GET', pattern: '/reports/daily', handler: dailyReport },
+  // ---- 报表 ----
+  { method: 'GET', pattern: '/reports/dashboard', handler: dashboard, permission: 'report:read' },
+  { method: 'GET', pattern: '/reports/daily', handler: dailyReport, permission: 'report:read' },
+  { method: 'GET', pattern: '/reports/daily/export', handler: exportDailyReport, permission: 'data:export' },
 
-  { method: 'GET', pattern: '/users', handler: listUsers },
-  { method: 'POST', pattern: '/users', handler: createUser },
-  { method: 'PATCH', pattern: '/users/:id', handler: patchUser },
-  { method: 'POST', pattern: '/users/:id/reset-password', handler: resetPassword },
-  { method: 'POST', pattern: '/users/:id/roles', handler: assignRoles },
-  { method: 'GET', pattern: '/roles', handler: listRoles },
-  { method: 'POST', pattern: '/roles', handler: createRole },
-  { method: 'PUT', pattern: '/roles/:code', handler: updateRole },
-  { method: 'GET', pattern: '/permissions', handler: listPermissions },
+  // ---- 用户与角色 ----
+  { method: 'GET', pattern: '/users', handler: listUsers, permission: 'user:manage' },
+  { method: 'POST', pattern: '/users', handler: createUser, permission: 'user:manage' },
+  { method: 'POST', pattern: '/users/:id/disable', handler: setUserStatus(false), permission: 'user:manage' },
+  { method: 'POST', pattern: '/users/:id/enable', handler: setUserStatus(true), permission: 'user:manage' },
+  { method: 'POST', pattern: '/users/:id/reset-password', handler: resetUserPassword, permission: 'user:manage' },
+  { method: 'POST', pattern: '/users/:id/roles', handler: replaceUserRoles, permission: 'role:manage' },
+  { method: 'GET', pattern: '/roles', handler: listRoles, permission: 'role:manage' },
+  { method: 'POST', pattern: '/roles', handler: createRole, permission: 'role:manage' },
+  { method: 'GET', pattern: '/permissions', handler: listPermissions, permission: 'role:manage' },
 
-  { method: 'GET', pattern: '/audit', handler: listAudit },
-  { method: 'GET', pattern: '/audit/verify', handler: verifyAudit },
+  // ---- 审计 ----
+  { method: 'GET', pattern: '/audit', handler: listAudit, permission: 'audit:read' },
+  { method: 'GET', pattern: '/audit/verify', handler: verifyAudit, permission: 'audit:read' },
+  { method: 'GET', pattern: '/audit/actions', handler: listAuditActions, permission: 'audit:read' },
 
-  { method: 'GET', pattern: '/system/health', handler: health },
-  { method: 'GET', pattern: '/system/config', handler: systemConfig },
+  // ---- 系统 ----
+  { method: 'GET', pattern: '/system/health', handler: health, permission: 'config:manage' },
+  { method: 'GET', pattern: '/system/config', handler: systemConfig, permission: 'config:manage' },
 ]
 
 /** 无需登录即可访问的路由 */
-const PUBLIC_ROUTES = new Set([
-  'POST /auth/login',
-  'POST /auth/mfa/verify',
-  'POST /auth/refresh',
-])
+const PUBLIC_ROUTES = new Set(['POST /auth/login', 'POST /auth/mfa/verify', 'POST /auth/refresh'])
 
 /**
- * 匹配路由。:param 形式的段按顺序捕获。
- * 更长的 pattern 优先，保证 /orders/:x/close 不被 /orders/:x 抢走。
+ * 匹配路由。`:param` 形式的段按顺序捕获；静态段多的 pattern 优先，
+ * 保证 `/orders/:x/close` 不被 `/orders/:x` 抢走。
  */
 export function matchRoute(
   method: string,
   path: string,
-): { handler: Handler; params: Record<string, string> } | null {
+): { route: RouteDef; params: Record<string, string> } | null {
   const segments = path.replace(/\/+$/, '').split('/').filter(Boolean)
-  let best: { handler: Handler; params: Record<string, string>; score: number } | null = null
+  let best: { route: RouteDef; params: Record<string, string>; score: number } | null = null
 
   for (const route of ROUTES) {
     if (route.method !== method) continue
@@ -1420,26 +1805,31 @@ export function matchRoute(
     }
     if (!matched) continue
     const score = patternSegments.filter((segment) => !segment.startsWith(':')).length
-    if (!best || score > best.score) best = { handler: route.handler, params, score }
+    if (!best || score > best.score) best = { route, params, score }
   }
 
-  return best ? { handler: best.handler, params: best.params } : null
+  return best ? { route: best.route, params: best.params } : null
 }
 
-/** 认证判定：契约要求除登录/刷新外的接口都带有效访问令牌 */
 export function isPublicRoute(method: string, path: string): boolean {
   return PUBLIC_ROUTES.has(`${method} ${path.replace(/\/+$/, '')}`)
 }
 
+/** 鉴权 + 权限校验，再执行 handler */
 export function buildResponse(
   req: MockRequest,
-  handler: Handler,
+  matched: { route: RouteDef; params: Record<string, string> },
 ): MockResponsePayload {
-  if (!isPublicRoute(req.method, req.path) && !resolveActor(req)) {
-    return fail(10004, req)
+  req.params = matched.params
+  const actor = resolveActor(req)
+  if (!isPublicRoute(req.method, req.path)) {
+    if (!actor) return fail('10002', req)
+    const required = matched.route.permission
+    if (required && !permissionsOf(actor.roles, getDb().roles).includes(required)) {
+      return fail('10003', req)
+    }
   }
-  return handler(req)
+  return matched.route.handler(req)
 }
 
-export { toOrderSummary, orderAmounts, buildDashboard as computeDashboard }
-export type { OrderStatus, RefundStatus, Merchant }
+export { resolveActor, orderView, toDiffView }

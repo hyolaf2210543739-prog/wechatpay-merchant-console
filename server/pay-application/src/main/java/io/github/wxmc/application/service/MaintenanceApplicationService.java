@@ -10,6 +10,7 @@ import io.github.wxmc.domain.order.PaymentOrder;
 import io.github.wxmc.domain.rbac.DataScope;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -94,7 +95,13 @@ public class MaintenanceApplicationService {
     public int queryStuckOrders(int limit) {
         AuditContext context = AuditContext.system("job-query-compensation");
         int handled = 0;
-        for (PaymentOrder order : orders.findStuckPaying(clock.instant().minus(STUCK_THRESHOLD), limit)) {
+        Instant now = clock.instant();
+        for (PaymentOrder order : orders.findStuckPaying(now.minus(STUCK_THRESHOLD), limit)) {
+            Duration elapsed = Duration.between(order.createdAt(), now);
+            if (!io.github.wxmc.application.support.CompensationBackoff.due(elapsed)) {
+                // 退避时间表之外的扫描直接跳过：不是每 60 秒都值得打一次渠道接口
+                continue;
+            }
             try {
                 // 复用订单服务的"查单并应用结果"，避免补偿任务自己再实现一遍状态机驱动
                 orderService.syncFromChannel(order.outTradeNo(), DataScope.all(), context);

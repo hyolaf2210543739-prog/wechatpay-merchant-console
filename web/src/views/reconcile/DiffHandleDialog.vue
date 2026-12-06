@@ -2,7 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     title="处理对账差异"
-    width="560px"
+    width="580px"
     :close-on-click-modal="false"
     @update:model-value="(value: boolean) => emit('update:modelValue', value)"
   >
@@ -12,9 +12,13 @@
           <StatusTag kind="diffCode" :status="diff.diffCode" />
           <span class="diff-label">{{ diff.diffCodeLabel }}</span>
           <el-tag v-if="diff.assetLossRisk" size="small" type="danger" effect="dark">资损风险</el-tag>
+          <el-tag v-if="diff.autoFixable" size="small" type="success" effect="plain">可自动修正</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="商户订单号">
           <span class="mono">{{ diff.outTradeNo ?? '—' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="退款单号">
+          <span class="mono">{{ diff.outRefundNo ?? '—' }}</span>
         </el-descriptions-item>
         <el-descriptions-item label="渠道单号">
           <span class="mono">{{ diff.channelTxnId ?? '—' }}</span>
@@ -38,18 +42,21 @@
         type="error"
         :closable="false"
         show-icon
-        title="D03 金额不符属于资损风险，按规则只允许「冻结订单」后人工核查，禁止自动修正。"
+        title="D03 金额不符属于资损风险，按规则只允许「冻结待人工核查」或「结案」，禁止自动修正。"
       />
 
       <el-form label-width="84px" style="margin-top: 16px">
         <el-form-item label="处理动作" required>
           <el-radio-group v-model="action">
             <el-radio v-for="item in actionOptions" :key="item" :value="item">
-              {{ dictOf('handleAction', item).label }}
+              {{ labelOf('handleAction', item) }}
             </el-radio>
           </el-radio-group>
+          <div class="text-secondary" style="font-size: 12px; width: 100%">
+            可选动作由后端白名单按差异码限定（与 <code>/reconcile/actions</code> 一致）
+          </div>
         </el-form-item>
-        <el-form-item label="处理备注" required>
+        <el-form-item label="处理备注" :required="action === 'IGNORE'">
           <el-input
             v-model="note"
             type="textarea"
@@ -83,24 +90,24 @@ import StatusTag from '@/components/StatusTag.vue'
 import AmountText from '@/components/AmountText.vue'
 import { handleDiff } from '@/api/reconcile'
 import { ApiError } from '@/api/http'
-import type { DiffHandleAction, ReconcileDiff } from '@/api/types'
-import { DIFF_CODE_RULES, dictOf } from '@/utils/dict'
+import type { DiffHandleAction, ReconcileDiffView } from '@/api/types'
+import { DIFF_CODE_RULES, labelOf } from '@/utils/dict'
 
 const props = defineProps<{
   modelValue: boolean
-  diff: ReconcileDiff | null
+  diff: ReconcileDiffView | null
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  handled: [diff: ReconcileDiff]
+  handled: []
 }>()
 
 const action = ref<DiffHandleAction>('IGNORE')
 const note = ref('')
 const submitting = ref(false)
 
-/** 动作白名单来自企划书 13.3 处理矩阵，与后端校验保持一致 */
+/** 动作白名单与后端 ReconcileApplicationService.allowedActions 完全一致 */
 const actionOptions = computed<DiffHandleAction[]>(() => {
   const code = props.diff?.diffCode
   const rules = code ? DIFF_CODE_RULES[code] : undefined
@@ -118,15 +125,18 @@ watch(
 
 async function submit(): Promise<void> {
   if (!props.diff) return
-  if (note.value.trim() === '') {
-    ElMessage.warning('请填写处理备注')
+  if (action.value === 'IGNORE' && note.value.trim() === '') {
+    ElMessage.warning('结案必须填写理由')
     return
   }
   submitting.value = true
   try {
-    const updated = await handleDiff(props.diff.id, { action: action.value, note: note.value.trim() })
+    await handleDiff(props.diff.batchId, props.diff.id, {
+      action: action.value,
+      note: note.value.trim() || undefined,
+    })
     ElMessage.success('差异已处理')
-    emit('handled', updated)
+    emit('handled')
     emit('update:modelValue', false)
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '处理失败')

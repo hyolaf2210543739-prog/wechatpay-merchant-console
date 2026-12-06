@@ -22,13 +22,12 @@
         <el-descriptions-item label="原订单号">
           <span class="mono">{{ refund.outTradeNo }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="商户">{{ refund.merchantName }}</el-descriptions-item>
+        <el-descriptions-item label="发起人">{{ refund.operatorId ?? '—' }}</el-descriptions-item>
         <el-descriptions-item label="退款金额">
           <AmountText :cents="refund.amountCents" strong />
         </el-descriptions-item>
-        <el-descriptions-item label="发起人">{{ refund.createdBy }}</el-descriptions-item>
         <el-descriptions-item label="发起时间">{{ formatDateTime(refund.createdAt) }}</el-descriptions-item>
-        <el-descriptions-item label="退款原因" :span="2">{{ refund.reason }}</el-descriptions-item>
+        <el-descriptions-item label="退款原因" :span="2">{{ refund.reason ?? '—' }}</el-descriptions-item>
       </el-descriptions>
 
       <el-alert
@@ -37,7 +36,7 @@
         type="error"
         :closable="false"
         show-icon
-        title="你既是发起人又是复核人，后端会直接拒绝（错误码 40005）。请交给另一位财务。"
+        title="你既是发起人又是复核人，后端会直接拒绝（70001 权限不足）。请交给另一位财务。"
       />
 
       <el-form label-width="84px" style="margin-top: 16px">
@@ -75,12 +74,12 @@ import AmountText from '@/components/AmountText.vue'
 import { approveRefund } from '@/api/refunds'
 import { ApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
-import type { RefundSummary } from '@/api/types'
+import type { RefundView } from '@/api/types'
 import { formatDateTime } from '@/utils/datetime'
 
 const props = defineProps<{
   modelValue: boolean
-  refund: RefundSummary | null
+  refund: RefundView | null
 }>()
 
 const emit = defineEmits<{
@@ -92,8 +91,12 @@ const auth = useAuthStore()
 const note = ref('')
 const submitting = ref(false)
 
+/** 双人复核：后端按 operatorId 判断，前端提前提示，避免点了才报错 */
 const isSelfReview = computed(
-  () => !!props.refund && props.refund.createdBy === auth.user?.username,
+  () =>
+    !!props.refund &&
+    !!props.refund.operatorId &&
+    props.refund.operatorId === `U${auth.user?.userId ?? ''}`,
 )
 
 watch(

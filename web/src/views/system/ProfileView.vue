@@ -1,6 +1,18 @@
 <template>
   <div class="page">
-    <PageHeader title="个人设置" description="账号信息、修改密码与两步验证绑定。访问令牌只保存在内存中。" />
+    <PageHeader title="个人设置" description="账号信息、两步验证绑定；修改密码请走独立页面（改密后需重新登录）。">
+      <template #actions>
+        <el-button type="primary" plain @click="router.push('/change-password')">修改密码</el-button>
+      </template>
+    </PageHeader>
+
+    <el-alert
+      v-if="needMfa"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="后端提示需要先完成动态码绑定（10008），请在此页面扫码绑定后再继续操作。"
+    />
 
     <div class="profile-grid">
       <section class="card">
@@ -8,16 +20,31 @@
         <el-descriptions :column="1" border size="small">
           <el-descriptions-item label="账号">{{ auth.user?.username ?? '—' }}</el-descriptions-item>
           <el-descriptions-item label="姓名">{{ auth.user?.displayName ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="用户 ID">
+            <span class="mono">{{ auth.user?.userId ?? '—' }}</span>
+          </el-descriptions-item>
           <el-descriptions-item label="角色">
             <el-tag v-for="role in auth.roles" :key="role" size="small" effect="plain" style="margin-right: 4px">
               {{ role }}
             </el-tag>
+            <span v-if="auth.roles.length === 0" class="text-secondary">未分配</span>
           </el-descriptions-item>
-          <el-descriptions-item label="数据权限">{{ scopeLabel }}</el-descriptions-item>
-          <el-descriptions-item label="权限点数量">{{ auth.permissions.length }}</el-descriptions-item>
+          <el-descriptions-item label="数据权限">
+            <el-tag size="small" effect="plain" :type="dictOf('dataScope', auth.dataScope.type).effect">
+              {{ labelOf('dataScope', auth.dataScope.type) }}
+            </el-tag>
+            <span v-if="auth.dataScope.type !== 'ALL'" class="text-secondary" style="margin-left: 8px">
+              商户 {{ auth.dataScope.merchantIds.length }} 个 · 门店 {{ auth.dataScope.storeIds.length }} 个
+            </span>
+          </el-descriptions-item>
+          <el-descriptions-item label="动态码">
+            <el-tag :type="auth.mfaBound ? 'success' : 'warning'" size="small" effect="plain">
+              {{ auth.mfaBound ? '已绑定' : '未绑定' }}
+            </el-tag>
+          </el-descriptions-item>
         </el-descriptions>
 
-        <div class="perm-head">当前账号的权限点</div>
+        <div class="perm-head">当前账号的权限点（{{ auth.permissions.length }}）</div>
         <div class="perm-list">
           <el-tag v-for="code in auth.permissions" :key="code" size="small" effect="plain" type="info">
             {{ code }}
@@ -28,30 +55,12 @@
 
       <div class="profile-right">
         <section class="card">
-          <div class="card__title">修改密码</div>
-          <el-form ref="pwdFormRef" :model="pwdForm" :rules="pwdRules" label-width="110px">
-            <el-form-item label="当前密码" prop="oldPassword">
-              <el-input v-model="pwdForm.oldPassword" type="password" show-password autocomplete="current-password" />
-            </el-form-item>
-            <el-form-item label="新密码" prop="newPassword">
-              <el-input v-model="pwdForm.newPassword" type="password" show-password autocomplete="new-password" />
-            </el-form-item>
-            <el-form-item label="确认新密码" prop="confirmPassword">
-              <el-input v-model="pwdForm.confirmPassword" type="password" show-password autocomplete="new-password" />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="savingPwd" @click="submitPassword">保存新密码</el-button>
-            </el-form-item>
-          </el-form>
-        </section>
-
-        <section class="card">
           <div class="card__title">
             两步验证（TOTP）
-            <small>绑定后登录需要输入动态码</small>
+            <small>绑定后登录需要输入 6 位动态码</small>
           </div>
           <el-alert
-            v-if="mfaBound"
+            v-if="auth.mfaBound"
             type="success"
             :closable="false"
             show-icon
@@ -61,7 +70,7 @@
             <el-button type="primary" plain :loading="binding" @click="onBindMfa">开始绑定</el-button>
             <div v-if="bindResult" class="bind-result">
               <p class="text-secondary">
-                请在认证器 App 中添加以下密钥（或直接扫描 otpauth 链接生成的二维码）：
+                请在认证器 App 中添加以下密钥（或把 otpauth 链接生成二维码后扫描）：
               </p>
               <div class="secret-box mono">{{ bindResult.secretBase32 }}</div>
               <div class="secret-box mono secret-box--uri">{{ bindResult.otpauthUri }}</div>
@@ -76,73 +85,44 @@
             </div>
           </template>
         </section>
+
+        <section class="card">
+          <div class="card__title">会话与安全</div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item label="访问令牌">仅保存在内存，刷新页面即失效</el-descriptions-item>
+            <el-descriptions-item label="刷新令牌">
+              默认存于 sessionStorage（关闭标签页即清除），可由 VITE_REFRESH_TOKEN_STORAGE 改为纯内存
+            </el-descriptions-item>
+            <el-descriptions-item label="令牌失效">
+              令牌重放（10009）会立刻清空会话并要求重新登录；登录态过期（10002）会自动单飞刷新
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-button class="logout-btn" type="danger" plain @click="onLogout">退出登录</el-button>
+        </section>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
-import { bindMfa, changePassword, confirmMfaBind } from '@/api/auth'
+import { bindMfa, confirmMfaBind } from '@/api/auth'
 import { ApiError } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import type { MfaBindResult } from '@/api/types'
+import { dictOf, labelOf } from '@/utils/dict'
 
+const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
-const scopeLabel = computed(() => {
-  const map: Record<string, string> = { ALL: '全部数据', MERCHANT: '指定商户', STORE: '指定门店', SELF: '仅本人' }
-  return map[auth.dataScope.type] ?? auth.dataScope.type
-})
-
-/* ---- 修改密码 ---- */
-const pwdFormRef = ref<FormInstance>()
-const savingPwd = ref(false)
-const pwdForm = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
-
-const pwdRules: FormRules<typeof pwdForm> = {
-  oldPassword: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
-  newPassword: [
-    { required: true, message: '请输入新密码', trigger: 'blur' },
-    { min: 8, message: '新密码至少 8 位', trigger: 'blur' },
-  ],
-  confirmPassword: [
-    { required: true, message: '请再次输入新密码', trigger: 'blur' },
-    {
-      validator: (_rule, value: string, callback) => {
-        if (value !== pwdForm.newPassword) callback(new Error('两次输入的新密码不一致'))
-        else callback()
-      },
-      trigger: 'blur',
-    },
-  ],
-}
-
-async function submitPassword(): Promise<void> {
-  const valid = await pwdFormRef.value?.validate().catch(() => false)
-  if (!valid) return
-  savingPwd.value = true
-  try {
-    await changePassword({ oldPassword: pwdForm.oldPassword, newPassword: pwdForm.newPassword })
-    ElMessage.success('密码已更新，请使用新密码重新登录')
-    pwdForm.oldPassword = ''
-    pwdForm.newPassword = ''
-    pwdForm.confirmPassword = ''
-  } catch (error) {
-    ElMessage.error(error instanceof ApiError ? error.message : '修改密码失败')
-  } finally {
-    savingPwd.value = false
-  }
-}
+/** 由 http 层在收到 10008（MFA_REQUIRED）时带上 needMfa=1 */
+const needMfa = computed(() => route.query.needMfa === '1')
 
 /* ---- MFA ---- */
-/**
- * 说明：契约里的 GET /auth/me 未返回 mfaBound 字段，因此这里用本地状态表示。
- * 已建议后端在 /auth/me 增加 mfaBound: boolean（见交付报告中的契约偏差）。
- */
-const mfaBound = ref(false)
 const binding = ref(false)
 const confirming = ref(false)
 const bindResult = ref<MfaBindResult | null>(null)
@@ -168,7 +148,6 @@ async function onConfirmBind(): Promise<void> {
   try {
     await confirmMfaBind(bindCode.value)
     ElMessage.success('动态码绑定成功')
-    mfaBound.value = true
     bindResult.value = null
     bindCode.value = ''
     await auth.loadProfile()
@@ -177,6 +156,12 @@ async function onConfirmBind(): Promise<void> {
   } finally {
     confirming.value = false
   }
+}
+
+async function onLogout(): Promise<void> {
+  await auth.logout()
+  ElMessage.success('已退出登录')
+  await router.replace({ name: 'login' })
 }
 </script>
 
@@ -229,6 +214,10 @@ async function onConfirmBind(): Promise<void> {
 .code-input :deep(input) {
   letter-spacing: 6px;
   font-family: var(--wxmc-mono);
+}
+
+.logout-btn {
+  margin-top: 14px;
 }
 
 @media (max-width: 1100px) {

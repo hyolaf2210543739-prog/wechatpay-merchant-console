@@ -1,12 +1,15 @@
 /**
- * axios 实例与全局请求策略。
+ * axios 实例与全局请求策略（对齐后端 `ApiResponse` / `GlobalExceptionHandler`）。
  *
- * 职责（与企划书 11.9 / 8 对应）：
+ * 职责：
  * 1. 注入 Authorization（访问令牌只存在内存，永不写 localStorage）；
- * 2. 每个请求生成并透传 trace_id（X-Trace-Id 请求头），响应里的 trace_id 一并带出便于排查；
- * 3. 统一响应包裹 {code,message,data,trace_id} 解包 + 错误码中文映射；
- * 4. 401 自动刷新令牌：**单飞（single-flight）+ 等待队列**，并发 401 只发一次 refresh；
- * 5. 刷新失败 → 清空会话并回调 onAuthLost（由 router 注册跳登录页）。
+ * 2. 每个请求生成并透传 trace_id（X-Trace-Id），响应里的 trace_id 一并带出；
+ * 3. 解包 `{code:string, message, data, trace_id}`，`code === "0"` 为成功；
+ * 4. 错误码 → 中文文案（本地码表优先，后端 message 兜底）；
+ * 5. 401 自动刷新：**单飞 + 等待队列**，并发 401 只发一次 `/auth/refresh`；
+ *    但下列情况**绝不刷新**：
+ *      - `10009` 令牌重放（TOKEN_REUSED）：整族令牌已作废，必须重新登录；
+ *      - `10008` 需要先绑定动态码（MFA_REQUIRED）：刷新也没用，引导去绑定。
  */
 import axios, {
   AxiosError,
@@ -16,7 +19,16 @@ import axios, {
   type AxiosResponse,
   type InternalAxiosRequestConfig,
 } from 'axios'
-import { isAuthError, isSuccessCode, resolveErrorMessage } from '@/utils/errorCode'
+import {
+  isMfaRequired,
+  isRefreshableAuthError,
+  isSuccessCode,
+  isTokenReused,
+  normalizeCode,
+  resolveErrorMessage,
+  MFA_REQUIRED,
+  TOKEN_REUSED,
+} from '@/utils/errorCode'
 import { createTraceId } from '@/utils/id'
 import { parseFilename } from '@/utils/download'
 import type { ApiEnvelope, TokenPair } from './types'
@@ -26,13 +38,13 @@ export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
 
 const TIMEOUT = Number(import.meta.env.VITE_API_TIMEOUT ?? 20000)
 
-/** 业务/网络错误统一异常 */
+/** 业务/网络错误统一异常（code 为字符串，与后端一致） */
 export class ApiError extends Error {
-  readonly code: number
+  readonly code: string
   readonly traceId: string
   readonly httpStatus?: number
 
-  constructor(code: number, message: string, traceId = '', httpStatus?: number) {
+  constructor(code: string, message: string, traceId = '', httpStatus?: number) {
     super(message)
     this.name = 'ApiError'
     this.code = code
@@ -47,9 +59,9 @@ export class ApiError extends Error {
 
 let accessToken: string | null = null
 let refreshToken: string | null = null
-let refreshTokenHandler: (() => void) | null = null
+let authLostHandler: (() => void) | null = null
+let mfaRequiredHandler: (() => void) | null = null
 
-/** 刷新令牌允许落到 sessionStorage（仅在显式配置时），失败则退化为纯内存 */
 const REFRESH_STORAGE_KEY = 'wxmc.refresh_token'
 const refreshStorageMode = import.meta.env.VITE_REFRESH_TOKEN_STORAGE ?? 'session'
 
@@ -98,7 +110,12 @@ export const tokenStore = {
 
 /** 会话彻底失效时的回调（router 注册：跳登录页并清空 Pinia） */
 export function setAuthLostHandler(handler: (() => void) | null): void {
-  refreshTokenHandler = handler
+  authLostHandler = handler
+}
+
+/** 需要先绑定动态码时的回调（router 注册：跳个人设置页） */
+export function setMfaRequiredHandler(handler: (() => void) | null): void {
+  mfaRequiredHandler = handler
 }
 
 /* ------------------------------------------------------------------ */
@@ -113,7 +130,7 @@ export const http: AxiosInstance = axios.create({
 })
 
 /**
- * 刷新令牌专用的裸实例：不挂拦截器，避免 401 → refresh → 401 的递归。
+ * 刷新令牌专用裸实例：不挂拦截器，避免 401 → refresh → 401 的递归。
  * 单独导出便于测试里替换 adapter。
  */
 export const authRefreshClient: AxiosInstance = axios.create({
@@ -154,7 +171,7 @@ export const refreshStats = { refreshCalls: 0, queuedRetries: 0 }
 function requestRefresh(): Promise<TokenPair> {
   const token = tokenStore.getRefreshToken()
   if (!token) {
-    return Promise.reject(new ApiError(10005, resolveErrorMessage(10005), '', 401))
+    return Promise.reject(new ApiError('10002', resolveErrorMessage('10002'), '', 401))
   }
   refreshStats.refreshCalls += 1
   return authRefreshClient
@@ -163,8 +180,8 @@ function requestRefresh(): Promise<TokenPair> {
       const envelope = response.data
       if (!isSuccessCode(envelope?.code) || !envelope?.data?.accessToken) {
         throw new ApiError(
-          envelope?.code ?? 10005,
-          resolveErrorMessage(envelope?.code ?? 10005, envelope?.message, response.status),
+          normalizeCode(envelope?.code) || '10002',
+          resolveErrorMessage(envelope?.code, envelope?.message, response.status),
           envelope?.trace_id ?? '',
           response.status,
         )
@@ -198,9 +215,18 @@ function isRefreshing(): boolean {
 function handleAuthLost(): void {
   tokenStore.clear()
   try {
-    refreshTokenHandler?.()
+    authLostHandler?.()
   } catch {
     /* 回调里再抛错不应影响请求链 */
+  }
+}
+
+/** 需要先绑定动态码：不清会话，引导用户去绑定 */
+function handleMfaRequired(): void {
+  try {
+    mfaRequiredHandler?.()
+  } catch {
+    /* 同上 */
   }
 }
 
@@ -233,7 +259,7 @@ async function retryAfterRefresh(config: RetryableConfig): Promise<AxiosResponse
 function toApiError(source: unknown, httpStatus?: number): ApiError {
   if (source instanceof ApiError) return source
   const envelope = (source as Partial<ApiEnvelope<unknown>> | undefined) ?? undefined
-  const code = typeof envelope?.code === 'number' ? envelope.code : 10007
+  const code = normalizeCode(envelope?.code) || '10007'
   return new ApiError(
     code,
     resolveErrorMessage(code, envelope?.message ?? null, httpStatus),
@@ -250,30 +276,28 @@ http.interceptors.response.use(
     }
 
     const envelope = response.data as ApiEnvelope<unknown> | undefined
-    if (!envelope || typeof envelope !== 'object' || typeof envelope.code !== 'number') {
-      throw new ApiError(10007, '响应格式不正确，请联系后端确认接口契约', '', response.status)
+    if (!envelope || typeof envelope !== 'object' || envelope.code === undefined) {
+      throw new ApiError('10007', '响应格式不正确，请联系后端确认接口契约', '', response.status)
     }
 
     if (isSuccessCode(envelope.code)) return response
 
+    // 后端契约要求 code!=="0" 时用 4xx/5xx，这里兜底处理"2xx 但业务失败"的异常情况
+    const code = normalizeCode(envelope.code)
     const error = new ApiError(
-      envelope.code,
-      resolveErrorMessage(envelope.code, envelope.message, response.status),
+      code,
+      resolveErrorMessage(code, envelope.message, response.status),
       envelope.trace_id ?? '',
       response.status,
     )
-
-    // 业务码层面的「登录态失效」也走刷新
-    if (isAuthError(envelope.code) && canRetry(response.config as RetryableConfig)) {
-      try {
-        return await retryAfterRefresh(response.config as RetryableConfig)
-      } catch {
-        handleAuthLost()
-        throw new ApiError(10005, resolveErrorMessage(10005), error.traceId, 401)
-      }
+    if (isTokenReused(code)) {
+      handleAuthLost()
+      throw error
     }
-    if (isAuthError(envelope.code)) handleAuthLost()
-
+    if (isMfaRequired(code)) {
+      handleMfaRequired()
+      throw error
+    }
     throw error
   },
   async (error: unknown) => {
@@ -282,6 +306,8 @@ http.interceptors.response.use(
     const axiosError = error as AxiosError<ApiEnvelope<unknown>>
     const config = axiosError.config as RetryableConfig | undefined
     const status = axiosError.response?.status
+    const envelope = axiosError.response?.data
+    const code = normalizeCode(envelope?.code)
 
     // 网络层 / 超时
     if (!axiosError.response) {
@@ -289,27 +315,42 @@ http.interceptors.response.use(
         axiosError.code === 'ECONNABORTED'
           ? '请求超时，请检查网络后重试'
           : '网络异常，请检查网络连接'
-      return Promise.reject(new ApiError(status ?? 0, message, '', status))
+      return Promise.reject(new ApiError('', message, '', status))
     }
 
-    if (status === 401 && canRetry(config)) {
+    // 令牌重放：整族作废，清会话并且**不重试**
+    if (isTokenReused(code)) {
+      handleAuthLost()
+      return Promise.reject(
+        new ApiError(TOKEN_REUSED, resolveErrorMessage(TOKEN_REUSED), envelope?.trace_id ?? '', status),
+      )
+    }
+
+    // 需要先绑定动态码：不刷新、不清会话，引导去绑定
+    if (isMfaRequired(code)) {
+      handleMfaRequired()
+      return Promise.reject(
+        new ApiError(MFA_REQUIRED, resolveErrorMessage(MFA_REQUIRED), envelope?.trace_id ?? '', status),
+      )
+    }
+
+    // 登录态无效 → 单飞刷新后重放
+    if (isRefreshableAuthError(code, status) && canRetry(config)) {
       try {
         return await retryAfterRefresh(config)
       } catch {
         handleAuthLost()
         return Promise.reject(
-          new ApiError(10005, resolveErrorMessage(10005), axiosError.response.data?.trace_id ?? '', 401),
+          new ApiError('10002', resolveErrorMessage('10002'), envelope?.trace_id ?? '', 401),
         )
       }
     }
-    if (status === 401) handleAuthLost()
 
-    const envelope = axiosError.response.data
-    const code = typeof envelope?.code === 'number' ? envelope.code : status ?? 10007
+    const finalCode = code || normalizeCode(status) || '10007'
     return Promise.reject(
       new ApiError(
-        code,
-        resolveErrorMessage(code, envelope?.message, status),
+        finalCode,
+        resolveErrorMessage(finalCode, envelope?.message, status),
         envelope?.trace_id ?? '',
         status,
       ),
@@ -323,7 +364,8 @@ export function resetHttpStateForTest(): void {
   refreshFlight = null
   refreshStats.refreshCalls = 0
   refreshStats.queuedRetries = 0
-  refreshTokenHandler = null
+  authLostHandler = null
+  mfaRequiredHandler = null
 }
 
 /* ------------------------------------------------------------------ */

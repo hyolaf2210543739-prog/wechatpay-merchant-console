@@ -8,6 +8,7 @@ import { createAuthGuard, formatDocumentTitle } from '@/router/guard'
 interface GuardInput {
   authenticated: boolean
   permissions?: string[]
+  mustChangePassword?: boolean
 }
 
 function makeTo(options: {
@@ -31,6 +32,7 @@ async function runGuard(
   const guard = createAuthGuard({
     isAuthenticated: () => input.authenticated,
     hasPermission: (code) => (input.permissions ?? []).includes(code) || (input.permissions ?? []).includes('*'),
+    mustChangePassword: () => input.mustChangePassword === true,
   })
   return new Promise((resolve) => {
     const next = vi.fn((value?: unknown) => resolve(value)) as unknown as NavigationGuardNext
@@ -51,7 +53,7 @@ describe('路由守卫', () => {
 
   it('已登录但缺少权限点 → 跳 403', async () => {
     const result = await runGuard(
-      { authenticated: true, permissions: ['order:view'] },
+      { authenticated: true, permissions: ['order:read'] },
       makeTo({ name: 'audit', fullPath: '/audit', permission: 'audit:view' }),
     )
     expect(result).toEqual({ name: 'forbidden', replace: true })
@@ -65,9 +67,25 @@ describe('路由守卫', () => {
     expect(result).toBeUndefined()
   })
 
+  it('必须改密时，任何业务页面都被强制跳到改密页', async () => {
+    const result = await runGuard(
+      { authenticated: true, permissions: ['*'], mustChangePassword: true },
+      makeTo({ name: 'orders', fullPath: '/orders', permission: 'order:read' }),
+    )
+    expect(result).toEqual({ name: 'change-password', replace: true })
+  })
+
+  it('必须改密时仍可访问改密页本身', async () => {
+    const result = await runGuard(
+      { authenticated: true, permissions: ['*'], mustChangePassword: true },
+      makeTo({ name: 'change-password', fullPath: '/change-password', public: true }),
+    )
+    expect(result).toBeUndefined()
+  })
+
   it('已登录访问登录页 → 回首页', async () => {
     const result = await runGuard(
-      { authenticated: true, permissions: ['dashboard:view'] },
+      { authenticated: true, permissions: ['report:read'] },
       makeTo({ name: 'login', fullPath: '/login', public: true }),
     )
     expect(result).toEqual({ name: 'dashboard', replace: true })

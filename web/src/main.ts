@@ -5,7 +5,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import '@/styles/index.css'
 import App from './App.vue'
-import router, { installAuthLostHandler } from './router'
+import router, { installAuthLostHandler, installMfaRequiredHandler } from './router'
 import { setupPermissionDirective } from './directives/permission'
 import { http } from './api/http'
 import { useAuthStore } from './stores/auth'
@@ -27,6 +27,7 @@ async function bootstrap(): Promise<void> {
   }
 
   installAuthLostHandler()
+  installMfaRequiredHandler()
 
   const auth = useAuthStore()
   await auth.bootstrapSession()

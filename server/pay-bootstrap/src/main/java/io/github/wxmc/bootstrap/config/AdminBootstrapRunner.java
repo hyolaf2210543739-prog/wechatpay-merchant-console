@@ -23,7 +23,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class AdminBootstrapRunner implements ApplicationRunner {
 
-    private static final Logger log = LoggerFactory.getLogger(AdminBootstrapRunner.class);
+    private static final Logger LOG = LoggerFactory.getLogger(AdminBootstrapRunner.class);
 
     private final UserRepository users;
     private final UserAdminApplicationService userAdminService;
@@ -45,12 +45,12 @@ public class AdminBootstrapRunner implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         if (users.count() > 0L) {
-            log.info("已存在用户，跳过初始化管理员创建");
+            LOG.info("已存在用户，跳过初始化管理员创建");
             return;
         }
         if (initialPassword == null || initialPassword.isBlank()) {
             if (allowInsecureStart) {
-                log.warn("未设置 WXMC_ADMIN_INITIAL_PASSWORD，且已显式允许不安全启动：系统暂无任何可用账号");
+                LOG.warn("未设置 WXMC_ADMIN_INITIAL_PASSWORD，且已显式允许不安全启动：系统暂无任何可用账号");
                 return;
             }
             throw new IllegalStateException("""
@@ -62,6 +62,6 @@ public class AdminBootstrapRunner implements ApplicationRunner {
             "127.0.0.1", "bootstrap");
         userAdminService.create(adminUsername, "系统管理员", initialPassword, List.of(RoleCodes.SUPER_ADMIN),
             context);
-        log.warn("已创建初始管理员账号 {}：首次登录后必须修改口令并绑定 MFA（动态码）", adminUsername);
+        LOG.warn("已创建初始管理员账号 {}：首次登录后必须修改口令并绑定 MFA（动态码）", adminUsername);
     }
 }

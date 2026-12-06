@@ -68,7 +68,9 @@ Maven 六模块，见 [`server/pom.xml`](../server/pom.xml)：
 ## 3. 六边形边界：端口清单
 
 端口定义在 [`server/pay-application/src/main/java/io/github/wxmc/application/port/`](../server/pay-application/src/main/java/io/github/wxmc/application/port/)，
-实现分布在各适配器。**实现状态如实标注**（⬜ = 尚无实现，应用上下文起不来）：
+实现分布在各适配器。基础设施类端口都做了 **Redis / 进程内双实现**（`wxmc.redis.enabled` 切换）：
+Redis 版内部持有进程内兜底实例，Redis 不可用时**自动退化**而不是让功能不可用
+（见 `RedisInfraConfiguration` 的注释：开关打开 ≠ 强依赖 Redis）。
 
 | 端口 | 用途 | 实现 | 状态 |
 |---|---|---|---|
@@ -76,28 +78,35 @@ Maven 六模块，见 [`server/pom.xml`](../server/pom.xml)：
 | `RefundOrderRepository` | 退款单仓储 | `JdbcRefundOrderRepository` | ✅ |
 | `MerchantRepository` | 商户仓储 | `JdbcMerchantRepository` | ✅ |
 | `MerchantCertRepository` | 商户证书仓储 | `JdbcMerchantCertRepository` | ✅ |
+| `MerchantSecretRepository` | APIv3 密钥 / AppSecret 仓储（信封加密） | `JdbcMerchantSecretRepository` | ✅ |
 | `UserRepository` | 用户/角色仓储 | `JdbcUserRepository` | ✅ |
+| `SessionRepository` | 刷新令牌家族 | `JdbcSessionRepository` | ✅ |
+| `MpUserRepository` | 小程序用户（`(appid, openid)` 联合唯一） | `JdbcMpUserRepository` | ✅ |
 | `AuditLogRepository` | 审计（含哈希链追加） | `JdbcAuditLogRepository` | ✅ |
 | `NotifyLogRepository` | 回调留痕 | `JdbcNotifyLogRepository` | ✅ |
-| `ReconcileRepository` | 对账批次/差异 | `JdbcReconcileRepository` | ✅ |
+| `ReconcileRepository` | 对账批次/差异/staging | `JdbcReconcileRepository` | ✅ |
 | `ReportDailyRepository` | 日报预聚合 | `JdbcReportDailyRepository` | ✅ |
-| `SecretCipher` | 信封加密 | `EnvelopeCipher` | ⚠️ 类已实现，**未注册为 Bean** |
-| `ChannelRegistry` / `PayChannel` | 支付渠道 | `WechatChannelRegistry` / `WechatPayChannel` | ⚠️ 类已实现，**未注册为 Bean** |
-| `EventQueue` | 回调异步队列 | — | ⬜ 缺实现 |
-| `IdempotencyStore` | 幂等记录 | — | ⬜ 缺实现 |
-| `LiveMetricsCache` | 当日指标累加器 | — | ⬜ 缺实现 |
-| `LoginAttemptStore` | 登录失败计数/锁定 | — | ⬜ 缺实现 |
-| `SessionRepository` | 刷新令牌家族 | — | ⬜ 缺实现 |
-| `BillStorage` | 账单原文件留存 | — | ⬜ 缺实现 |
-| `PlatformCertPort` | 平台证书查询/刷新 | — | ⬜ 缺实现 |
-| `LockRegistry` | 分布式锁（access_token 中控） | 仅测试用 `InMemoryLockRegistry` | ⬜ 生产缺实现 |
-| `TokenIssuer` | 访问令牌签发 | `JwtTokenIssuer` | ✅ |
-| `PasswordHasher` | 口令哈希 | `PasswordHashers`（Argon2id） | ✅ |
-| `TotpVerifier` | TOTP 校验 | `Rfc6238TotpVerifier` | ✅ |
-| `CursorPage` | 游标分页值对象 | 领域内记录类型 | ✅ |
+| `SecretCipher` | 信封加密 | `EnvelopeCipher`（由 `CryptoConfiguration` 装配） | ✅ |
+| `ChannelRegistry` / `PayChannel` | 支付渠道 | `WechatChannelRegistry` / `WechatPayChannel`（`WechatConfiguration` 装配） | ✅ |
+| `PlatformCertPort` | 平台证书只读视图 / 强刷 | `WechatConfiguration` 内的匿名实现（数据源=进程内缓存） | ✅ |
+| `MerchantCredentialProvider` | 商户凭据解封 | `WechatConfiguration` 中的 lambda（私钥 + APIv3 密钥 + AppSecret 组合） | ✅ |
+| `EventQueue` | 回调异步队列 | `RedisEventQueue` / `InMemoryEventQueue` | ✅ |
+| `IdempotencyStore` | 幂等记录 | `RedisIdempotencyStore` / `InMemoryIdempotencyStore` | ✅ |
+| `LiveMetricsCache` | 当日指标累加器 | `RedisLiveMetricsCache` / `InMemoryLiveMetricsCache` | ✅ |
+| `LoginAttemptStore` | 登录失败计数/锁定 | `RedisLoginAttemptStore` / `InMemoryLoginAttemptStore` | ✅ |
+| `LockRegistry` | 分布式锁（access_token 中控） | `RedisLockRegistry` / `InMemoryLockRegistry` | ✅ |
+| `BillStorage` | 账单原文件留存 | `LocalFileBillStorage`（`wxmc.bill.dir`，默认 `./data/bills`） | ✅ |
+| `TokenIssuer` | 管理端访问令牌 | `JwtTokenIssuer` | ✅ |
+| `MpSessionTokenPort` | 小程序登录态令牌（2h） | `MpTokenIssuer` | ✅ |
+| `MiniProgramSessionPort` | `code2session` 换取 openid/unionid | `WechatMiniProgramSessionClient` | ✅ |
+| `JsapiPayParamsPort` | JSAPI 支付参数签名（`paySign`） | `WechatJsapiPayParamsAdapter` | ✅ |
+| `NotifyUrlProvider` | 回调地址只由服务端配置决定 | `CoreBeansConfiguration` 中的 bean（`wxmc.wechat.notify-url-template`） | ✅ |
+| `PasswordHasher` / `TotpVerifier` | 口令哈希 / TOTP | `PasswordHashers`（Argon2id）/ `Rfc6238TotpVerifier` | ✅ |
+| `CursorPage` | 游标分页值对象 | 应用层记录类型 | ✅ |
 
-> 这张表是「代码写了多少」与「能不能跑起来」的差距所在。修复顺序建议见
-> [部署手册 · 已知缺口](../docs/deployment.md#已知缺口必须知道才能跑起来)。
+> 端口层已经全部有实现。**但"有 Bean"不等于"能跑"**：`application-dev.yml` 引用的 H2 脚本
+> 不在运行时类路径（在 `src/test/resources`），`deploy/` 为空，强制 MFA 闸门未注册——
+> 这三件是当前真正的启动/安全缺口，见第 8 节与 [部署手册](deployment.md)。
 
 ---
 
@@ -199,18 +208,22 @@ K8s 本会提供的能力，具体落点：
 
 ## 8. 已知缺口（架构层面）
 
-1. **七个端口无实现**（见第 3 节表格），因此 `WxmcApplication` 当前无法完成装配启动。
-2. **微信适配层无 Spring 装配**：`WechatChannelRegistry`、`PlatformCertManager`、`EnvelopeCipher`、
-   `WechatHttpClient`（`JdkWechatHttpClient`）都没有 `@Bean`／`@Configuration`，
-   `MerchantCredentialProvider` 也还没有 bootstrap 侧实现（该端口注释里写了预期实现方式）。
-3. **`MfaGateFilter` 未注册**：类已实现（未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问 `/api/v1/auth/**`），
-   但没有加进任何 `FilterRegistrationBean`/`SecurityFilterChain`，**强制 MFA 闸门当前未生效**。
-4. **`JobsProperties` 是死代码**：`wxmc.jobs.*` 的 cron 键由 `@Scheduled` 直接读取并生效，
+1. **强制 MFA 闸门 `MfaGateFilter` 未注册**：类已实现（未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问
+   `/api/v1/auth/**`），但没有加进任何 `FilterRegistrationBean`/`SecurityFilterChain`。**安全缺口，发版前必修**。
+2. **`JobsProperties` 是死代码**：`wxmc.jobs.*` 的 cron 键由 `@Scheduled` 直接读取并生效，
    但 `wxmc.jobs.enabled=false` **不会**关掉定时任务（`dev` 档设了 false，任务照跑）。
-5. **`wxmc.crypto.*` 与 `EnvelopeCipher` 读取的变量名不一致**：`application.yml` 定义
-   `wxmc.crypto.kek-id/kek-base64/previous-kek-*`，而 `EnvelopeCipher.fromVariables()` 期望
-   `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`，且尚无配置类做桥接（详见 [部署手册](../docs/deployment.md)）。
-6. **`wxmc.storage.bill-dir`、`wxmc.wechat.*`（`api-base-url` / `notify-url-template` / `platform-cert-refresh-cron`）无消费者**：
-   这些键在 `application.yml` 里已定义，但还没有代码读取它们（`BillStorage` 与平台证书定时刷新都缺实现）。
+3. **配置键与实际消费者对不上（三处）**：
+   - `application.yml` 的 `wxmc.crypto.kek-id/kek-base64/previous-kek-*` **无消费者**；
+     实际生效的是 `CryptoConfiguration` 从 `Environment` 读的 `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`。
+   - `application.yml` 的 `wxmc.wechat.api-base-url` / `wmxc.wechat.notify-url-template` / `wxmc.wechat.platform-cert-refresh-cron`
+     与实际装配的 `wxmc.wechat.pay.*`（`WechatConfiguration`）以及 `wxmc.wechat.notify-url-template`（`NotifyUrlProvider`）**键名不一致**；
+     `platform-cert-refresh-cron` 仍无消费者。
+   - `application.yml` 的 `wxmc.storage.bill-dir` 与 `BillStorageConfiguration` 读取的 `wxmc.bill.dir` **不是一个键**
+     → 改 yml 里的值不会生效，实际用的是默认 `./data/bills`。
+4. **`dev` 档缺 SQL 脚本**：`application-dev.yml` 引用 `classpath:db/test/h2-schema.sql` 与
+   `classpath:db/test/h2-demo-data.sql`，但两者（后者根本不存在）都只在
+   `pay-adapter-persistence/src/test/resources` 里 → 运行时类路径找不到，`dev` 档启动失败。
+5. **`deploy/` 为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 全部待补。
+6. **多实例部署缺分布式调度**：定时任务用 `@Scheduled`，多实例会重复触发（对账幂等但会触发账单接口限流）。
 
-以上都是「写文档时确认过」的事实，不是推测；修复它们属于 M1 收尾工作。
+以上都是「写文档时逐文件确认过」的事实，不是推测。

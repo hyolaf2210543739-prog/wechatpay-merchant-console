@@ -26,10 +26,10 @@
 |---|---|---|---|
 | 口令存储 | Argon2id（64MiB / 3 轮 / 并行 4），历史 bcrypt(12) 兼容校验 | `PasswordHashers` | ✅ |
 | 口令策略 | 长度 ≥12（上限 128 防 Argon2 DoS）、≥3 类字符、禁含用户名、禁弱口令表、禁重复/连续序列；**不做 90 天强制轮换**（NIST SP 800-63B） | `PasswordPolicy` | ✅ |
-| 登录锁定 | 同账号 5 次失败锁 15 分钟；同 IP 20 次/小时 | `AuthApplicationService` + `LoginAttemptStore` | ⚠️ 逻辑实现，**`LoginAttemptStore` 端口无生产实现** |
+| 登录锁定 | 同账号 5 次失败锁 15 分钟；同 IP 20 次/小时 | `AuthApplicationService` + `LoginAttemptStore` | ✅ `RedisLoginAttemptStore` / `InMemoryLoginAttemptStore` |
 | 二次验证 | 管理员/财务强制 TOTP（RFC 6238） | `Rfc6238TotpVerifier`、`beginMfaBinding`/`confirmMfaBinding` | ⚠️ 绑定/校验已实现；**强制闸门 `MfaGateFilter` 未注册到过滤器链**（见第 10 节） |
-| 会话 | 访问令牌 15 分钟；刷新令牌 7 天，一次性使用 + 轮换，复用即撤销全家族 | `AuthApplicationService.refresh` | ⚠️ 逻辑实现，**`SessionRepository` 端口无生产实现** |
-| 并发会话 | 同账号最多 3 个，超出踢最早 | `enforceConcurrentSessionLimit` | ⚠️ 同上 |
+| 会话 | 访问令牌 15 分钟；刷新令牌 7 天，一次性使用 + 轮换，复用即撤销全家族 | `AuthApplicationService.refresh` + `JdbcSessionRepository` | ✅ |
+| 并发会话 | 同账号最多 3 个，超出踢最早 | `enforceConcurrentSessionLimit` | ✅ |
 | 首次登录改密 | 首启创建的管理员 `must_change_password=1` | `AdminBootstrapRunner`、`/auth/me` 返回 `mustChangePassword` | ✅ |
 | 服务间 | 开放 API 用 AppID + AppSecret（HMAC），Secret 可轮换且有双活期 | — | ⬜ P1 规划（`AuditContext.api(...)` 已预留） |
 
@@ -41,6 +41,13 @@
 - `typ` 区分 `access` 与 `mfa` 两类令牌，`parse()` 会拒绝类型不符的令牌（拿 MFA 挑战令牌当访问令牌用会被拒）。
 - 数据范围编码为 `{"t":"ALL|MERCHANT|STORE","m":[...],"s":[...]}`；
   `MERCHANT` 且 `m` 为空会被解码成 `DataScope.none()`（**一个都看不到**），而不是"看到全部"。
+
+### 2.2 小程序端令牌是另一套（互不通用）
+
+`MpTokenIssuer`（`MpSessionTokenPort`）用**同一把 HS256 密钥**签发，但用独立的 `typ` 声明与 **2 小时**短有效期，
+只代表"某个 appid 下的某个用户"；管理端 `JwtAuthenticationFilter` 与管理端令牌解析都不接受它，
+反之小程序拦截器也不接受管理端令牌。两套令牌的路径也严格不重叠：
+管理端 `/api/v1/**`（`PermissionInterceptor`，排除 `public`），小程序 `/api/v1/public/orders*`（`MpAuthInterceptor`）。
 
 ---
 
@@ -87,9 +94,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 # 4. 待所有历史密文重新加密（或自然过期）后，才能移除 WXMC_KEK_ID_1
 ```
 
-> ⚠️ **配置名不一致的坑**：`application.yml` 里定义的是 `wxmc.crypto.kek-id` / `kek-base64` / `previous-kek-*`，
-> 而 `EnvelopeCipher.fromVariables()` 读的是 `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`，
-> 且目前**没有配置类做桥接**。部署时请直接按 `EnvelopeCipher` 的变量名设置（见 [部署手册](deployment.md#3-环境变量全表)）。
+> ⚠️ **配置名不一致的坑**：`CryptoConfiguration` 从 `Environment` 读的是
+> `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`（并会探测 1~16 版），
+> 而 `application.yml` 里还留着 `wxmc.crypto.kek-id` / `kek-base64` / `previous-kek-*` 三个**没人读的键**。
+> 设置后者不会有任何效果。部署时请按前者设置（见 [部署手册](deployment.md#3-环境变量全表)）。
 
 ### 3.3 商户证书轮换（新旧并存 24 小时）
 
@@ -120,9 +128,12 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 | **刷新节流 30s** | 只在**失败后**退避；否则伪造随机序列号的回调会把微信证书接口变成放大攻击面 |
 | 告警钩子 | 临期/已过期回调 `PlatformCertExpiryListener`（告警通道故障不影响验签主链路） |
 
-> **实现方式（诚实说明）**：平台证书目前是**进程内存缓存**，`platform_cert` 表已建但**未被读写**，
-> `PlatformCertPort` 也还没有实现——所以 `GET /api/v1/platform-certs` 与 `/platform-certs/refresh`
-> 两个接口当前注入不到 Bean。重启后缓存为空，需要重新拉取（不影响正确性，只影响重启后第一波回调的延迟）。
+> **实现方式（诚实说明）**：平台证书是**进程内存缓存**（`PlatformCertManager`），
+> `platform_cert` 表已建但**未被读写**——刻意的取舍：不做持久化，避免出现"库里的证书与实际用于验签的证书不一致"
+> 这种最难排查的状态。`PlatformCertPort` 已由 `WechatConfiguration` 提供（数据源=内存缓存），
+> 所以 `GET /api/v1/platform-certs`（只读视图）与 `POST /api/v1/platform-certs/refresh`（手动强刷）可用。
+> 代价：重启后缓存为空，第一波回调会触发一次受节流保护的强刷（不影响正确性，只影响延迟）；
+> 「每日定时刷新」仍**没有消费者**（`wxmc.wechat.platform-cert-refresh-cron` 无人读取）。
 
 ---
 
@@ -296,9 +307,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 1. **刷新令牌在响应体里返回，而不是 HttpOnly + Secure + SameSite Cookie**。
    `TokenPair(accessToken, refreshToken, expiresInSeconds)` 走 JSON，前端只能存 `sessionStorage`（或纯内存）。
    → 任何 XSS 都能读到刷新令牌。**这是当前最值得优先修的安全项**：改成 Cookie 承载刷新令牌 + CSRF 双校验。
-2. **`SessionRepository` / `LoginAttemptStore` 无生产实现**：登录锁定、刷新令牌轮换、并发会话上限
-   这三条逻辑写好了但跑不起来（无 Bean）。
-3. **JWT 密钥无 `kid` 与轮换机制**：轮换 `WXMC_JWT_SECRET` 会让所有在线会话立即失效（可接受，但要知道）。
+2. **JWT 密钥无 `kid` 与轮换机制**：轮换 `WXMC_JWT_SECRET` 会让所有在线会话（含小程序 2h 令牌）立即失效
+   （可接受，但要知道）。
+3. **小程序令牌与管理端令牌共用同一把 HS256 密钥**：靠 `typ` 声明隔离。若不慎在某处漏掉 `typ` 校验，
+   两类令牌就会互通——评审时请把 `typ` 校验当成资金路径同等对待。
 4. **无 IP 白名单/异地登录告警**：企划书 11.2 的"新 IP/新设备 → 邮件 + 企业微信告警"未实现（依赖通知中心 P1）。
 
 ### 13.2 强制 MFA 尚未生效

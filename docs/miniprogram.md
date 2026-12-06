@@ -104,8 +104,8 @@ CREATE TABLE mp_user (
 - 支付单里存的是 `payer_open_id_cipher`（字段级密文，L3），接口返回时脱敏为前 6 后 4
   （`OrderView.maskOpenId`，如 `oX7Yz1****9Kp2`）
 
-> ⚠️ `mp_user` 表已建，但**登录换 openid 的接口尚未实现**（见第 6 节）。当前小程序若要用，
-> 需先按第 6 节的计划补齐接口，或在自有业务服务里换 openid 后调用后台的下单接口。
+> 换 openid 的接口已实现：`POST /api/v1/public/auth/login`（入参 `appId` + `code`，见第 6 节能力 3）。
+> openid 只在服务端留档，返回给前端的是 `businessIdentity` 与（可选的）`unionid`——前端不需要、也不应该拿到 openid。
 
 ---
 
@@ -159,7 +159,7 @@ CREATE TABLE mp_user (
 **iOS 端严禁虚拟支付**：卖课、卖会员、卖点卡、卖虚拟道具，一律不能用微信支付。
 若你的企业客户涉及此类业务，小程序方案从根上不成立，得转 H5 或 App。
 
-这件事必须在**立项阶段**排掉，不能等审核被拒（见 [安全设计 · 合规](security.md#9-合规要点与红线)）。
+这件事必须在**立项阶段**排掉，不能等审核被拒（见 [安全设计 · 合规](security.md#137-合规类)）。
 
 ### 5.3 类目与审核
 
@@ -169,23 +169,71 @@ CREATE TABLE mp_user (
 
 ---
 
-## 6. 后台应向小程序提供的 6 个能力（当前状态）
+## 6. 后台为小程序提供的 6 个能力（已实现）
 
-企划书 10.8 要求后台为小程序端提供以下 6 个能力。**如实说明：目前一个都还没实现**，
-表 `mp_user` 已建、`/api/v1/public/**` 已在安全配置里放行（`SecurityConfiguration`），但没有对应 Controller。
+接口全部挂在 `/api/v1/public/**`，**与管理端权限完全隔离**：小程序令牌只代表"某个 appid 下的某个用户"，
+不能用于任何管理端接口（`$typ` 声明不同 + 路径不重叠）。
 
-| # | 能力 | 应该长什么样（设计意图） | 当前状态 | 现状下小程序能用的替代 |
-|---|---|---|---|---|
-| 1 | 统一下单 | 入参商品 + 门店，后台按 `merchantId/storeId` 自动路由到对应 `sub_mchid`，返回 `prepayId` | ⬜ 未实现 | `POST /api/v1/orders`（**需要 `order:fix` 权限的后台令牌**，不是给小程序用的） |
-| 2 | 支付结果查询 | 供前端轮询，返回明确终态 | ⬜ 未实现 | `POST /api/v1/orders/{outTradeNo}/query`（主动查单，`order:read` 权限） |
-| 3 | 用户身份 | 入参 `code`，出参业务身份 + `unionid`，屏蔽 openid 的 appid 维度问题 | ⬜ 未实现 | 无（`mp_user` 表就绪，接口缺） |
-| 4 | 可支付性预检 | 下单前校验商户状态、类目、金额上限，把错误前置 | ⬜ 未实现 | 间接：下单会校验商户 `ACTIVE` 与金额上限（100 万元） |
-| 5 | 门店/商户列表 | 支撑多门店切换 | ⬜ 未实现 | `GET /api/v1/merchants`（后台令牌 + 数据范围） |
-| 6 | 订阅消息模板管理 | 模板 ID 由后台配置下发 | ⬜ 未实现 | 无 |
+### 6.1 一张表看清 6 个能力
 
-**为什么这个缺口必须补**：现在小程序只能拿到管理员级令牌才能下单，这在安全上不可接受
-（令牌泄露 = 全商户可下单/可退款）。补齐的正确姿势是加一组独立的 `mp` 端接口 + 小程序登录态，
-并把 `mp_user` 与 `payment_order.payer_open_id_cipher` 串起来。
+| # | 能力 | 方法与路径 | 是否需要小程序令牌 | 请求 | 响应 |
+|---|---|---|---|---|---|
+| 1 | 统一下单 | `POST /api/v1/public/orders` | ✅ `X-Mp-Token` | `{merchantId, storeId?, amountCents, description?, attach?}` | `{outTradeNo, payParams{timeStamp,nonceStr,package,signType,paySign}, status, expireAtEpochSecond}` |
+| 2 | 支付结果查询 | `GET /api/v1/public/orders/{outTradeNo}/status` | ✅ `X-Mp-Token` | — | `{outTradeNo, status, amountCents, paidAmountCents, paidAt, terminal}` |
+| 3 | 用户身份 | `POST /api/v1/public/auth/login` | ❌（公开） | `{appId, code}` | `{token, expiresInSeconds, appId, businessIdentity, unionid, merchantId, storeId}` |
+| 4 | 可支付性预检 | `POST /api/v1/public/orders/precheck` | ❌（公开） | `{merchantId, storeId?, amountCents}` | `{payable, reasons[], maxAmountCents}` |
+| 5 | 门店/商户列表 | `GET /api/v1/public/stores?merchantId=` | ❌（公开） | — | `[{merchantId, storeId, merchantName, merchantNo}]` |
+| 6 | 订阅消息模板 | `GET /api/v1/public/subscribe-templates` | ❌（公开） | — | `[{key, templateId, title}]` |
+
+**令牌怎么带**：`X-Mp-Token: <token>`，或 `Authorization: Bearer <token>`（两种都接受）。
+令牌有效期 **2 小时**（比管理端刷新周期短：小程序可以随时重新 `wx.login`）。解析失败统一 401，不区分"格式错/过期/类型不对"。
+
+### 6.2 各能力的落地细节
+
+**能力 1 · 统一下单**（`MiniProgramApplicationService.createOrder`）
+
+- 后端按 `merchantId` 自动装配 `ChannelContext`：特约商户自带父服务商的 `sp_mchid`，前端不需要拼任何服务商参数。
+- 下单前会**先跑一遍预检**（复用能力 4），不通过直接 `20002 MERCHANT_DISABLED` 并带上原因。
+- `payParams` 已按小程序 SDK 要求签好（`timeStamp/nonceStr/package/signType/paySign`），
+  **前端不做任何签名计算**——前端算签名等于把私钥逻辑暴露出去。
+- 渠道下单失败（`prepayId=null`）→ 抛 `30006 ORDER_CHANNEL_ERROR`，不返回半成品。
+- 只支持 **JSAPI**（小程序场景本来也只有 JSAPI）。
+
+**能力 2 · 支付结果查询**
+
+- **只允许查自己的单**：用令牌里的 `openid` 与订单的 `payer_open_id` 比对，不匹配直接回 `30001 订单不存在`
+  （不暴露"存在但不属于你"，防横向越权）。
+- 返回 `terminal` 布尔值，前端判断"还要不要继续轮询"。
+
+**能力 3 · 用户身份**
+
+- 后端用 `code` 调 `jscode2session` 换 `openid`/`unionid`，按 `(appid, openid)` 落 `mp_user`，
+  生成/复用 `businessId` 作为"本系统内的业务身份"。
+- **`session_key` 永不下发前端**（只在服务端用于换取身份）。
+
+**能力 4 · 可支付性预检**
+
+检查项（`precheck`）：商户存在 → 商户 `ACTIVE` → 特约商户 `sub_appid` 已绑定 → 金额 > 0 → 金额 ≤ 100 万元。
+返回 `reasons[]` 中文说明（例如"商户尚未完成 sub_appid 授权绑定（直接下单会得到 APPID_MCHID_NOT_MATCH）"）。
+
+> 这正是"把错误前置"：比用户点了支付再报错体验好，也避免"付不了还占了一个 `out_trade_no`"的脏单。
+
+**能力 5 · 门店/商户列表**
+
+⚠️ **当前实现只返回商户维度一行**（`storeId=null`）：`store` 表已建（`V1__init_schema.sql`），
+但还没有 `StoreRepository`，所以多门店切换的"门店列表"数据还不完整。这是已知缺口，见第 11 节。
+
+**能力 6 · 订阅消息模板**
+
+模板 ID 由**环境变量**注入（`wxmc.miniprogram.templates`），格式 `key:templateId:标题,key2:templateId2:标题2`。
+不落库是刻意的：避免多环境模板 ID 混用。AppSecret 侧走 `wxmc.miniprogram.app-secrets`（`appid:secret,...`）作为兜底，
+生产建议把 AppSecret 写入商户表（`merchant.app_secret_cipher`，信封加密）。
+
+### 6.3 为什么把这 6 个能力单独做成一套接口
+
+如果让小程序直接用管理端接口（`POST /api/v1/orders` 等），就必须给小程序发一个管理员令牌——
+令牌泄露 = 全商户可下单、可退款、可查所有订单。**这在安全上不可接受**，所以：
+小程序侧只有四件事可做（登录、预检、下单、查自己的单），其余全部关在管理端权限体系后面。
 
 ---
 
@@ -226,6 +274,8 @@ sequenceDiagram
 
 1. `success` → 只展示"处理中"，**不要**展示"支付成功"。
 2. 轮询后台查询接口（1s / 2s / 3s 递减，最多 10 次），不是自己定时查微信。
+   小程序用 `GET /api/v1/public/orders/{outTradeNo}/status`（带 `X-Mp-Token`），
+   返回里的 `terminal=true` 即为终态。
 3. 后台以**回调或主动查单**的结果为准返回终态。
 4. 超时未终态 → 明确告诉用户"稍后在订单列表查看"，不要一直转圈。
 5. **必须区分 `fail` 的两种情况**：用户主动取消（`errMsg` 含 `cancel`）与真实失败。
@@ -271,8 +321,9 @@ sequenceDiagram
 
 > **`access_token` 单独强调**：微信的 `access_token` 有效期 7200 秒、**全局唯一，新获取会使旧的立即失效**。
 > 部署 4 个实例各刷各的，就会得到"消息时好时坏、日志全是 token 失效"这种极难排查的故障。
-> 本项目已实现单一刷新点（`AccessTokenManager`），但注意它依赖 `LockRegistry`——**该端口目前只有测试实现，
-> 生产实现待补**；单实例部署退化为本地锁，暂时可用。
+> 本项目已实现单一刷新点（`AccessTokenManager`）：`LockRegistry` 分布式锁 + 锁内双重检查 + 提前 5 分钟刷新 +
+> "刷新失败绝不返回过期 token"。`LockRegistry` 有 Redis（`RedisLockRegistry`）与进程内（`InMemoryLockRegistry`）
+> 两种实现——**多实例部署必须开 Redis**，否则锁退化为单进程语义，"互相踢掉"的老问题会回来。
 
 ---
 
@@ -293,9 +344,13 @@ sequenceDiagram
 
 ## 11. 已知缺口（小程序相关）
 
-1. **第 6 节的 6 个能力全部未实现**，小程序端目前无法安全接入（只能拿后台令牌，不安全）。
-2. `H5` / `APP` 支付方式在 API 层被接受（`CreateOrderRequest.payMethod` 是 `PayMethod` 枚举），
-   但适配层会抛 `UNSUPPORTED_PAY_METHOD`——建议后续在 API 层直接拒绝，避免"参数收下了、渠道才报错"。
-3. 退款事件回调里，`NotifyEvent` 没有 `refundState` 字段，适配层把 `refund_status=SUCCESS` 退化为
-   `TradeState.REFUND`、其余为 `UNKNOWN`。这是**已知的契约缺口**，已在代码注释里标注为"建议的契约变更"。
-4. 真机测试（iOS + Android）**未执行**——没有可用商户号与已备案域名。
+1. **门店列表不完整**（能力 5）：`store` 表已建但没有 `StoreRepository`，接口只返回商户维度一行（`storeId=null`）。
+   多门店切换功能因此只能"按商户切"，不能"按门店切"。
+2. **`H5` / `APP` 支付方式在管理端 API 被接受、到适配层才报错**：`CreateOrderRequest.payMethod` 是 `PayMethod` 枚举，
+   但 `WechatPayChannel` 对 `H5`/`APP` 抛 `UNSUPPORTED_PAY_METHOD`。建议后续在 API 层直接拒绝（400），
+   避免"参数收下了、渠道才报错"。小程序侧不受影响（固定 JSAPI）。
+3. **退款事件回调的契约缺口**：`NotifyEvent` 没有 `refundState` 字段，适配层把 `refund_status=SUCCESS`
+   退化为 `TradeState.REFUND`、其余为 `UNKNOWN`（代码注释已标注为"建议的契约变更"）。
+4. **真机测试（iOS + Android）未执行**：没有可用商户号与已备案域名，见 [性能文档](performance.md#6-已知未完成的压测诚实清单) 的同类说明。
+5. **小程序端无消息推送**：订阅消息模板只是"下发模板 ID"，真正发消息还需要 `access_token` + 发送逻辑（当前未实现发送），
+   属于 P1 通知中心范围。

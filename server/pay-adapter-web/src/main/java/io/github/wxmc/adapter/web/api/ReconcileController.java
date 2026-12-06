@@ -163,6 +163,8 @@ public class ReconcileController {
                 case REBUILD_ORDER -> "补录订单（长款）";
                 case MARK_DUPLICATE -> "标记重复";
                 case SYNC_STATUS -> "以渠道为准修正状态";
+                case CLOSE_ORDER -> "查单确认后关单（短款 PHANTOM）";
+                case RESEND_REFUND -> "重发退款（同一退款单号，渠道幂等）";
                 case FREEZE -> "冻结待人工核查";
                 case IGNORE -> "结案（需填写理由）";
             })).toList(), TraceIdFilter.currentTraceId());

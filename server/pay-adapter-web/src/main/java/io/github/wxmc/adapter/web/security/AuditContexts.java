@@ -28,13 +28,33 @@ public final class AuditContexts {
     }
 
     /**
-     * 取真实客户端 IP：仅在可信代理层设置 X-Forwarded-For 时使用，
-     * 否则取 {@code remoteAddr}——防伪造 IP 刷限流。
+     * 是否信任 {@code X-Forwarded-For}。
+     *
+     * <p>默认 <b>false</b>：直接信任 XFF 首段等于把"绕过限流 / 伪造审计 IP"的开关
+     * 交给了客户端（企划书 11.6 A01 的典型变体）。只有部署在 Nginx/云 LB 之后、
+     * 且代理会覆写该头时才打开（{@code wxmc.security.trust-forwarded-headers=true}）。</p>
+     */
+    private static volatile boolean trustForwardedHeaders = false;
+
+    public static void setTrustForwardedHeaders(boolean trust) {
+        trustForwardedHeaders = trust;
+    }
+
+    /**
+     * 取真实客户端 IP。
+     *
+     * <p>可信代理场景取 XFF 第一段（最靠近客户端的那一跳）；否则只信 {@code remoteAddr}。</p>
      */
     public static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
+        if (trustForwardedHeaders) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                return forwarded.split(",")[0].trim();
+            }
+            String realIp = request.getHeader("X-Real-IP");
+            if (realIp != null && !realIp.isBlank()) {
+                return realIp.trim();
+            }
         }
         return request.getRemoteAddr();
     }

@@ -74,12 +74,18 @@ class SchemaParityTest {
     // 解析（不引第三方库：只需要处理 CREATE TABLE 的骨架）
     // ------------------------------------------------------------------
 
+    /**
+     * 把全部迁移按版本顺序拼成一份 DDL 再解析。
+     *
+     * <p>必须拼接后再解析：后续版本用 {@code ALTER TABLE} 加列，单独解析 V4 是解析不出
+     * 任何列的（它不建表）；只有放在 V1 之后，加列才会落到已有的表上。</p>
+     */
     private static Map<String, Set<String>> parseMigrations() throws IOException {
-        Map<String, Set<String>> tables = new LinkedHashMap<>();
+        StringBuilder merged = new StringBuilder();
         for (String migration : MIGRATIONS) {
-            tables.putAll(parseSql(read(migration)));
+            merged.append(read(migration)).append('\n');
         }
-        return tables;
+        return parseSql(merged.toString());
     }
 
     private static String read(String resource) throws IOException {

@@ -1,0 +1,128 @@
+# =============================================================================
+# wxmc 告警规则（对应企划书附录 C 的告警表；阈值与级别严格照抄，方便评审对照）
+#
+# ⚠️ 未在本机验证（开发机没有 Docker / promtool）。上线前请跑：
+#      docker run --rm -v $PWD/deploy/prometheus:/p --entrypoint promtool \
+#        prom/prometheus:v2.55.1 check rules /p/rules/wxmc-alerts.yml
+#
+# ⚠️ 指标名契约（必须与埋点负责人对齐，见 docs/deployment.md「指标契约」）：
+#    wxmc_pay_success_rate        支付成功率（0~1），近 5 分钟窗口
+#    wxmc_callback_fail_rate      回调验签/处理失败率（0~1）
+#    wxmc_callback_pending_count  回调待处理条数（队列积压）
+#    wxmc_reconcile_diff_count    当日对账差异笔数
+#    wxmc_order_stuck_count       PAYING 超过 30 分钟未终态的单数
+#    wxmc_cert_expiring_count     近 30 天到期证书数
+#    wxmc_audit_chain_broken      审计链校验失败（0/1）
+#    http_server_requests_seconds_count  Micrometer 标准指标（一定存在）
+#
+# 如果埋点侧最终用了别的名字，只改本文件即可，不需要动应用代码。
+# =============================================================================
+
+groups:
+  - name: wxmc-fund-safety
+    rules:
+      # ---- P1：支付成功率骤降（钱收不进来，5 分钟内必须有人看）----
+      - alert: WxmcPaySuccessRateLow
+        expr: wxmc_pay_success_rate < 0.95
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "支付成功率低于 95%（当前 {{ $value | humanizePercentage }}）"
+          description: "先查微信侧是否故障，再查下单接口错误日志（企划书附录 C）"
+          runbook_url: "docs/runbook.md#支付成功率骤降"
+
+      # ---- P1：回调验签失败率高（多半是平台证书过期/轮换失败）----
+      - alert: WxmcCallbackFailRateHigh
+        expr: wxmc_callback_fail_rate > 0.01
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "回调失败率超过 1%（当前 {{ $value | humanizePercentage }}）"
+          description: "优先检查平台证书是否过期或轮换失败（企划书 11.3）"
+          runbook_url: "docs/runbook.md#回调验签失败"
+
+      # ---- P2：回调积压（微信在重试，业务处理跟不上）----
+      - alert: WxmcCallbackBacklog
+        expr: wxmc_callback_pending_count > 10000
+        for: 10m
+        labels:
+          severity: P2
+        annotations:
+          summary: "回调队列积压超过 1 万条"
+          description: "扩消费者或查消费异常；回调积压会拖成资损（企划书附录 C）"
+
+      # ---- P2/P1：对账差异（>0 就要进差异工单，>10 升级）----
+      - alert: WxmcReconcileDiffFound
+        expr: wxmc_reconcile_diff_count > 0
+        for: 1m
+        labels:
+          severity: P2
+        annotations:
+          summary: "当日对账出现 {{ $value }} 笔差异"
+          description: "按 13.3 差异矩阵分类处理，禁止静默改单"
+
+      - alert: WxmcReconcileDiffMany
+        expr: wxmc_reconcile_diff_count > 10
+        for: 1m
+        labels:
+          severity: P1
+        annotations:
+          summary: "对账差异 {{ $value }} 笔，超过 10 笔"
+          description: "先确认账单文件是否完整下载，再排查批量回调丢失"
+
+      # ---- P2：订单悬挂（PAYING 超 30 分钟未终态 ⇒ 主动查单没跑或没生效）----
+      - alert: WxmcOrderStuck
+        expr: wxmc_order_stuck_count > 10
+        for: 15m
+        labels:
+          severity: P2
+        annotations:
+          summary: "悬挂订单 {{ $value }} 笔（PAYING > 30min）"
+          description: "查主动查单任务是否执行；悬挂订单可能已经付钱了（企划书 5.3 第 4 条）"
+
+      # ---- 证书到期：30/7/1 天三档（P2/P1/P0）----
+      - alert: WxmcCertExpiring30d
+        expr: wxmc_cert_expiring_count > 0
+        for: 1h
+        labels:
+          severity: P2
+        annotations:
+          summary: "有 {{ $value }} 张证书将在 30 天内到期"
+          description: "商户 API 证书有效期 365 天，按 11.3 提前轮换"
+
+      # ---- P0：审计链断链（可能被篡改，立即排查）----
+      - alert: WxmcAuditChainBroken
+        expr: wxmc_audit_chain_broken > 0
+        for: 1m
+        labels:
+          severity: P0
+        annotations:
+          summary: "审计哈希链校验失败"
+          description: "立即保全现场（快照 + binlog），按 13.5 排查是否有人改过 audit_log"
+          runbook_url: "docs/runbook.md#审计链断链"
+
+      # ---- P1：5xx 比例升高（兜底规则，不依赖业务埋点，一定可用）----
+      - alert: WxmcHttp5xxHigh
+        expr: |
+          sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+          clamp_min(sum(rate(http_server_requests_seconds_count[5m])), 1)
+            > 0.02
+        for: 5m
+        labels:
+          severity: P1
+        annotations:
+          summary: "接口 5xx 比例超过 2%"
+          description: "看 wxmc-server 日志中的 trace_id，按 GlobalExceptionHandler 归类"
+
+      # ---- P1：服务不可用（actuator 抓不到）----
+      - alert: WxmcServerDown
+        expr: up{job="wxmc-server"} == 0
+        for: 2m
+        labels:
+          severity: P1
+        annotations:
+          summary: "wxmc-server 抓取失败（容器挂了或健康检查不过）"
+          description: "docker compose ps / docker compose logs wxmc-server"

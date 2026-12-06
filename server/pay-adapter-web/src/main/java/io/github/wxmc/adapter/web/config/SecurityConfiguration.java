@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.wxmc.adapter.web.api.ApiResponse;
 import io.github.wxmc.adapter.web.security.JwtAuthenticationFilter;
 import io.github.wxmc.adapter.web.security.JwtTokenIssuer;
+import io.github.wxmc.adapter.web.security.MfaGateFilter;
 import io.github.wxmc.adapter.web.security.MpTokenIssuer;
 import io.github.wxmc.adapter.web.security.PasswordHashers;
 import io.github.wxmc.adapter.web.security.Rfc6238TotpVerifier;
@@ -79,7 +80,9 @@ public class SecurityConfiguration {
                     HttpServletResponse.SC_UNAUTHORIZED, ErrorCodes.UNAUTHENTICATED, "登录状态无效，请重新登录"))
                 .accessDeniedHandler((request, response, ex) -> writeError(response, objectMapper,
                     HttpServletResponse.SC_FORBIDDEN, ErrorCodes.FORBIDDEN, "没有该操作的权限")))
-            .addFilterBefore(new JwtAuthenticationFilter(tokenIssuer), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtAuthenticationFilter(tokenIssuer), UsernamePasswordAuthenticationFilter.class)
+            // 强制 MFA 闸门必须在鉴权之后：它依赖已解析出的主体角色与 mfaBound 声明
+            .addFilterAfter(new MfaGateFilter(objectMapper), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 

@@ -46,11 +46,17 @@ public final class RedisLoginAttemptStore implements LoginAttemptStore {
 
     @Override
     public long countByUsername(String username) {
+        if (!redis.available()) {
+            return fallback.countByUsername(username);
+        }
         return read(USERNAME_PREFIX + username);
     }
 
     @Override
     public long countByIp(String ip) {
+        if (!redis.available()) {
+            return fallback.countByIp(ip);
+        }
         return read(IP_PREFIX + ip);
     }
 

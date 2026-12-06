@@ -112,30 +112,55 @@ wxmc:
     allowed-origins: ${WXMC_ALLOWED_ORIGINS:}
     ip-rate-limit-per-second: 100
     ip-rate-limit-burst: 200
-  crypto:
-    # 必填：信封加密的 KEK（Base64 的 32 字节密钥），可用多版本共存做轮换
-    kek-id: ${WXMC_KEK_ID:v1}
-    kek-base64: ${WXMC_KEK_BASE64:}
-    previous-kek-id: ${WXMC_PREVIOUS_KEK_ID:}
-    previous-kek-base64: ${WXMC_PREVIOUS_KEK_BASE64:}
-  wechat:
-    api-base-url: ${WXMC_WECHAT_API_BASE:https://api.mch.weixin.qq.com}
-    notify-url-template: ${WXMC_NOTIFY_URL_TEMPLATE:https://notify.example.com/notify/wechat/{merchantId}}
-    platform-cert-refresh-cron: ${WXMC_PLATFORM_CERT_CRON:0 0 4 * * *}
-  storage:
-    bill-dir: ${WXMC_BILL_DIR:./data/bills}
+    # 只有部署在会覆写 X-Forwarded-For 的代理之后才可设为 true，否则 IP 可被伪造（绕过限流/污染审计）
+    trust-forwarded-headers: ${WXMC_TRUST_FORWARDED_HEADERS:false}
+  # 账单原文件留存目录（必须挂持久卷，否则审计取证链断裂）
+  bill:
+    dir: ${WXMC_BILL_DIR:./data/bills}
   redis:
+    # true：优先 Redis，连不上自动降级为进程内实现（跨实例语义弱化）
+    # false：纯内存，仅允许单实例部署
     enabled: ${WXMC_REDIS_ENABLED:true}
+  wechat:
+    notify-url-template: ${WXMC_NOTIFY_URL_TEMPLATE:https://notify.example.com/notify/wechat/{merchantId}}
+    pay:
+      api-base-url: ${WXMC_WECHAT_API_BASE:https://api.mch.weixin.qq.com}
+      token-base-url: ${WXMC_WECHAT_TOKEN_BASE:https://api.weixin.qq.com}
+      user-agent: ${WXMC_WECHAT_UA:wxmc-wechat-adapter/0.1.0}
+      connect-timeout: 5s
+      request-timeout: 15s
+      max-response-bytes: 33554432
+      # 回调时间戳窗口，生产不要调大（企划书 11.8）
+      notify-timestamp-tolerance: 5m
+      platform-cert-min-refresh-interval: 30s
+      platform-cert-expiry-warning-window: 7d
+      platform-cert-refresh-cron: ${WXMC_PLATFORM_CERT_CRON:0 30 3 * * *}
+      channel-cache-ttl: 10m
+      credential-cache-ttl: 10m
+  miniprogram:
+    # 格式：appid:secret,appid2:secret2（未写入商户表时的兜底；生产建议用商户表密文）
+    app-secrets: ${WXMC_MP_APP_SECRETS:}
+    # 订阅消息模板：key:templateId:标题,key2:templateId2:标题2
+    templates: ${WXMC_MP_SUBSCRIBE_TEMPLATES:}
   jobs:
     enabled: ${WXMC_JOBS_ENABLED:true}
     reconcile-cron: ${WXMC_RECONCILE_CRON:0 0 2 * * *}
     report-cron: ${WXMC_REPORT_CRON:0 30 7 * * *}
     audit-chain-cron: ${WXMC_AUDIT_CHAIN_CRON:0 0 3 * * *}
     certificate-cron: ${WXMC_CERT_RETIRE_CRON:0 15 * * * *}
+    notify-consumer-delay-ms: 1000
+    query-compensation-delay-ms: 60000
+    expire-close-delay-ms: 300000
+    refund-retry-delay-ms: 120000
+    notify-requeue-delay-ms: 300000
   bootstrap:
     admin-username: ${WXMC_ADMIN_USERNAME:admin}
     admin-initial-password: ${WXMC_ADMIN_INITIAL_PASSWORD:}
     allow-insecure-start: ${WXMC_BOOTSTRAP_ALLOW_INSECURE_START:false}
+
+# 说明：KEK 相关配置不走 Spring 配置，由 EnvelopeCipher 直接读取环境变量
+#   WXMC_KEK_BASE64（必填）、WXMC_KEK_VERSION（可选）、WXMC_KEK_ID_<版本>（轮换期保留）
+# 这样"主密钥"只有一条进入路径，减少它出现在配置文件/日志里的机会。
 
 logging:
   level:

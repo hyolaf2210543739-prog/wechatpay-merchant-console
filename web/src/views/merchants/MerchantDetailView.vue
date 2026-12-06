@@ -2,7 +2,7 @@
   <div class="page">
     <PageHeader
       :title="merchant ? merchant.merchantName : '商户详情'"
-      :description="merchant ? `商户号 ${merchant.merchantNo}` : ''"
+      :description="merchant ? `商户号 ${merchant.merchantNo} · ID ${merchant.id}` : ''"
       back
     >
       <template #badge>
@@ -10,22 +10,15 @@
       </template>
       <template #actions>
         <el-button
-          v-if="merchant?.status === 'ENABLED'"
-          v-permission="'merchant:disable'"
+          v-if="merchant?.status === 'ACTIVE'"
+          v-permission="'merchant:manage'"
           type="danger"
           plain
           @click="openDisable"
         >
           停用商户
         </el-button>
-        <el-button
-          v-else
-          v-permission="'merchant:enable'"
-          type="success"
-          @click="onEnable"
-        >
-          启用商户
-        </el-button>
+        <el-button v-else v-permission="'merchant:manage'" type="success" @click="onEnable">启用商户</el-button>
       </template>
     </PageHeader>
 
@@ -51,33 +44,22 @@
             <span class="mono">{{ merchant.appId ?? '—' }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="费率">
-            <span class="mono">{{ formatBasisPoints(merchant.feeRateBp) }}</span>
-            <el-button v-permission="'merchant:update'" link type="primary" size="small" @click="openFee">
+            <span class="mono">{{ merchant.feeRatePercent }}</span>
+            <span class="text-secondary" style="font-size: 12px">（{{ merchant.feeRateBp }} bp）</span>
+            <el-button v-permission="'merchant:manage'" link type="primary" size="small" @click="openFee">
               调整
             </el-button>
           </el-descriptions-item>
           <el-descriptions-item label="联系人">{{ merchant.contactName ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="上级商户">
+          <el-descriptions-item label="上级商户 ID">
             <span class="mono">{{ merchant.parentMerchantId ?? '—' }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="创建时间">{{ formatDateTime(merchant.createdAt) }}</el-descriptions-item>
           <el-descriptions-item label="最近更新">{{ formatDateTime(merchant.updatedAt) }}</el-descriptions-item>
+          <el-descriptions-item v-if="merchant.disabledReason" label="停用原因" :span="3">
+            {{ merchant.disabledReason }}
+          </el-descriptions-item>
         </el-descriptions>
-
-        <div class="stat-row">
-          <div class="stat">
-            <div class="stat__label">今日交易额</div>
-            <div class="stat__value"><AmountText :cents="merchant.todayAmountCents" /></div>
-          </div>
-          <div class="stat">
-            <div class="stat__label">本月交易额</div>
-            <div class="stat__value"><AmountText :cents="merchant.monthAmountCents" /></div>
-          </div>
-          <div class="stat">
-            <div class="stat__label">证书数量</div>
-            <div class="stat__value">{{ merchant.certCount }}</div>
-          </div>
-        </div>
       </section>
 
       <!-- 子商户 AppID 绑定 -->
@@ -86,21 +68,61 @@
           子商户 AppID 绑定
           <small>openid 是 per-appid 的，绑定正确才能拿到同一个用户身份</small>
         </div>
-        <div class="subappid-row">
+        <div class="inline-row">
           <div>
             <span class="text-secondary">当前绑定：</span>
             <span v-if="merchant.subAppIdBound" class="mono">{{ merchant.subAppId }}</span>
             <el-tag v-else size="small" type="info" effect="plain">未绑定</el-tag>
           </div>
-          <el-button
-            v-permission="'merchant:subappid'"
-            type="primary"
-            plain
-            size="small"
-            @click="openBindSubAppId"
-          >
+          <el-button v-permission="'merchant:manage'" type="primary" plain size="small" @click="openBindSubAppId">
             {{ merchant.subAppIdBound ? '改绑 AppID' : '绑定 AppID' }}
           </el-button>
+        </div>
+      </section>
+
+      <!-- 商户密钥（APIv3 / AppSecret） -->
+      <section class="card">
+        <div class="card__title">
+          商户密钥
+          <small>服务端信封加密存储，接口只回答「配没配」，永不回显明文</small>
+        </div>
+        <div class="secret-grid">
+          <div class="secret-item">
+            <div class="secret-item__head">
+              <span>APIv3 密钥</span>
+              <el-tag v-if="secrets" :type="secrets.apiV3KeyConfigured ? 'success' : 'danger'" size="small" effect="plain">
+                {{ secrets.apiV3KeyConfigured ? '已配置' : '未配置' }}
+              </el-tag>
+            </div>
+            <p class="text-secondary secret-item__desc">回调解密与应答解密都依赖它，必须 32 个字符。</p>
+            <el-button
+              v-permission="'cert:manage'"
+              size="small"
+              type="primary"
+              plain
+              @click="openSecretDialog('apiV3Key')"
+            >
+              设置 APIv3 密钥
+            </el-button>
+          </div>
+          <div class="secret-item">
+            <div class="secret-item__head">
+              <span>小程序 AppSecret</span>
+              <el-tag v-if="secrets" :type="secrets.appSecretConfigured ? 'success' : 'danger'" size="small" effect="plain">
+                {{ secrets.appSecretConfigured ? '已配置' : '未配置' }}
+              </el-tag>
+            </div>
+            <p class="text-secondary secret-item__desc">jscode2session 与 access_token 需要它，必须 32 个字符。</p>
+            <el-button
+              v-permission="'cert:manage'"
+              size="small"
+              type="primary"
+              plain
+              @click="openSecretDialog('appSecret')"
+            >
+              设置 AppSecret
+            </el-button>
+          </div>
         </div>
       </section>
 
@@ -108,36 +130,30 @@
       <section class="card">
         <div class="card__title">
           商户 API 证书
-          <small>私钥仅在后端加密落库，前端不回显任何密钥内容</small>
+          <small>导入新证书会把原「使用中」证书降级为「轮换并存期」，无需单独轮换</small>
         </div>
         <div class="toolbar">
           <span class="text-secondary">{{ certs.length }} 张证书</span>
           <div class="toolbar__right">
-            <el-button
-              v-permission="'merchant:cert:manage'"
-              type="primary"
-              size="small"
-              @click="openCertDialog"
-            >
-              <AppIcon name="plus" :size="14" style="margin-right: 4px" />上传证书
+            <el-checkbox v-model="includeRetired" size="small" @change="loadCerts">显示已下线</el-checkbox>
+            <el-button v-permission="'cert:manage'" type="primary" size="small" @click="openCertDialog">
+              <AppIcon name="plus" :size="14" style="margin-right: 4px" />导入证书
             </el-button>
-            <el-button v-permission="'merchant:cert:view'" size="small" :loading="certLoading" @click="loadCerts">
-              刷新
-            </el-button>
+            <el-button size="small" :loading="certLoading" @click="loadCerts">刷新</el-button>
           </div>
         </div>
 
         <el-table v-loading="certLoading" :data="certs" size="small" style="margin-top: 12px">
-          <el-table-column prop="serialNo" label="证书序列号" min-width="240">
+          <el-table-column prop="serialNo" label="证书序列号" min-width="260">
             <template #default="{ row }"><span class="mono">{{ row.serialNo }}</span></template>
           </el-table-column>
-          <el-table-column label="状态" width="110">
+          <el-table-column label="状态" width="120">
             <template #default="{ row }"><StatusTag kind="certStatus" :status="row.status" /></template>
           </el-table-column>
           <el-table-column label="生效时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.notBefore) }}</template>
           </el-table-column>
-          <el-table-column label="到期时间" width="190">
+          <el-table-column label="到期时间" width="200">
             <template #default="{ row }">
               <span>{{ formatDateTime(row.notAfter) }}</span>
               <el-tag v-if="expiringSoon(row.notAfter)" size="small" type="warning" effect="plain" style="margin-left: 6px">
@@ -145,24 +161,19 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="180" fixed="right">
+          <el-table-column label="下线时间" width="170">
+            <template #default="{ row }">
+              <span class="text-secondary">{{ formatDateTime(row.retiredAt) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="120" fixed="right">
             <template #default="{ row }">
               <el-button
-                v-permission="'merchant:cert:manage'"
-                link
-                type="primary"
-                size="small"
-                :disabled="row.status === 'REVOKED'"
-                @click="onRotate(row)"
-              >
-                轮换
-              </el-button>
-              <el-button
-                v-permission="'merchant:cert:manage'"
+                v-permission="'cert:manage'"
                 link
                 type="danger"
                 size="small"
-                :disabled="row.status === 'REVOKED'"
+                :disabled="row.status === 'RETIRED'"
                 @click="openRevoke(row)"
               >
                 吊销
@@ -170,7 +181,7 @@
             </template>
           </el-table-column>
           <template #empty>
-            <EmptyState description="该商户还没有上传证书" />
+            <EmptyState description="该商户还没有导入证书" />
           </template>
         </el-table>
       </section>
@@ -179,22 +190,30 @@
       <section class="card">
         <div class="card__title">
           微信平台证书
-          <small>用于校验回调验签，由后端定时下载</small>
+          <small>用于校验回调验签，由后端定时拉取</small>
         </div>
-        <el-table :data="platformCerts" size="small">
-          <el-table-column prop="serialNo" label="序列号" min-width="280">
+        <div class="toolbar">
+          <span class="text-secondary">{{ platformCerts.filter((item) => item.usable).length }} / {{ platformCerts.length }} 可用</span>
+          <el-button v-permission="'cert:manage'" size="small" type="primary" plain :loading="refreshing" @click="onRefreshPlatformCerts">
+            <AppIcon name="refresh" :size="14" style="margin-right: 4px" />立即刷新
+          </el-button>
+        </div>
+        <el-table :data="platformCerts" size="small" style="margin-top: 12px">
+          <el-table-column prop="serialNo" label="序列号" min-width="300">
             <template #default="{ row }"><span class="mono">{{ row.serialNo }}</span></template>
           </el-table-column>
-          <el-table-column label="状态" width="110">
-            <template #default="{ row }"><StatusTag kind="certStatus" :status="row.status" /></template>
-          </el-table-column>
-          <el-table-column label="到期时间" width="180">
-            <template #default="{ row }">{{ formatDateTime(row.notAfter) }}</template>
-          </el-table-column>
-          <el-table-column label="拉取时间" width="180">
+          <el-table-column label="是否可用" width="110">
             <template #default="{ row }">
-              <span class="text-secondary">{{ formatDateTime(row.fetchedAt) }}</span>
+              <el-tag :type="row.usable ? 'success' : 'info'" size="small" effect="plain">
+                {{ row.usable ? '可用' : '已失效' }}
+              </el-tag>
             </template>
+          </el-table-column>
+          <el-table-column label="生效时间" width="170">
+            <template #default="{ row }">{{ formatDateTime(row.notBefore) }}</template>
+          </el-table-column>
+          <el-table-column label="到期时间" width="170">
+            <template #default="{ row }">{{ formatDateTime(row.notAfter) }}</template>
           </el-table-column>
           <template #empty>
             <EmptyState description="暂无平台证书" />
@@ -208,7 +227,7 @@
       <el-form label-width="96px">
         <el-form-item label="商户">{{ merchant?.merchantName }}</el-form-item>
         <el-form-item label="当前费率">
-          <span class="mono">{{ formatBasisPoints(merchant?.feeRateBp) }}</span>
+          <span class="mono">{{ merchant?.feeRatePercent }}</span>
         </el-form-item>
         <el-form-item label="新费率（%）" required>
           <el-input v-model="feeInput">
@@ -241,7 +260,7 @@
       </template>
     </el-dialog>
 
-    <!-- 停用商户 -->
+    <!-- 停用 -->
     <el-dialog v-model="disableVisible" title="停用商户" width="440px" :close-on-click-modal="false">
       <el-alert
         type="warning"
@@ -261,8 +280,8 @@
       </template>
     </el-dialog>
 
-    <!-- 上传证书 -->
-    <el-dialog v-model="certVisible" title="上传商户证书" width="560px" :close-on-click-modal="false">
+    <!-- 导入证书 -->
+    <el-dialog v-model="certVisible" title="导入商户证书" width="560px" :close-on-click-modal="false">
       <el-form ref="certFormRef" :model="certForm" :rules="certRules" label-width="110px">
         <el-form-item label="证书序列号" prop="serialNo">
           <el-input v-model="certForm.serialNo" placeholder="从商户平台下载的证书序列号" />
@@ -286,17 +305,17 @@
         type="warning"
         :closable="false"
         show-icon
-        title="私钥只经 HTTPS 传给后端并由 KMS 加密存储，前端不做任何持久化。"
+        title="私钥只经 HTTPS 传给后端并立即信封加密，前端不做任何持久化。"
       />
       <template #footer>
         <el-button @click="certVisible = false">取消</el-button>
-        <el-button type="primary" :loading="certSaving" @click="submitCert">上传</el-button>
+        <el-button type="primary" :loading="certSaving" @click="submitCert">导入</el-button>
       </template>
     </el-dialog>
 
     <!-- 吊销证书 -->
     <el-dialog v-model="revokeVisible" title="吊销证书" width="440px" :close-on-click-modal="false">
-      <el-alert type="error" :closable="false" show-icon title="吊销后该证书立即失效，需尽快上传新证书。" style="margin-bottom: 14px" />
+      <el-alert type="error" :closable="false" show-icon title="吊销后该证书立即失效，需尽快导入新证书。" style="margin-bottom: 14px" />
       <el-form label-width="84px">
         <el-form-item label="吊销原因" required>
           <el-input v-model="revokeReason" type="textarea" :rows="3" maxlength="120" show-word-limit />
@@ -305,6 +324,25 @@
       <template #footer>
         <el-button @click="revokeVisible = false">取消</el-button>
         <el-button type="danger" :loading="revoking" @click="submitRevoke">确认吊销</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 设置密钥 -->
+    <el-dialog v-model="secretVisible" :title="secretKind === 'apiV3Key' ? '设置 APIv3 密钥' : '设置 AppSecret'" width="480px" :close-on-click-modal="false">
+      <el-form label-width="90px">
+        <el-form-item :label="secretKind === 'apiV3Key' ? 'APIv3 密钥' : 'AppSecret'" required>
+          <el-input v-model="secretInput" type="password" show-password maxlength="32" show-word-limit placeholder="32 个字符" />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="密钥只经 HTTPS 传输并立即加密存储，接口不会回显；变更会写入审计日志。"
+      />
+      <template #footer>
+        <el-button @click="secretVisible = false">取消</el-button>
+        <el-button type="primary" :loading="secretSaving" @click="submitSecret">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -316,36 +354,40 @@ import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
-import AmountText from '@/components/AmountText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import {
   bindSubAppId,
-  createMerchantCert,
   disableMerchant,
   enableMerchant,
   getMerchant,
+  getSecretsStatus,
+  importMerchantCert,
   listMerchantCerts,
   listPlatformCerts,
-  patchMerchant,
+  refreshPlatformCerts,
   revokeCert,
-  rotateCert,
+  setApiV3Key,
+  setAppSecret,
+  updateMerchant,
 } from '@/api/merchants'
 import { ApiError } from '@/api/http'
-import type { MerchantCert, MerchantDetail, PlatformCert } from '@/api/types'
+import type { CertView, MerchantView, PlatformCertView, SecretsStatus } from '@/api/types'
 import { dictOf, labelOf } from '@/utils/dict'
 import { daysUntil, formatDateTime } from '@/utils/datetime'
-import { formatBasisPoints } from '@/utils/format'
 
 const route = useRoute()
-const merchantId = computed(() => String(route.params.id ?? ''))
+const merchantId = computed(() => Number(route.params.id ?? 0))
 
-const merchant = ref<MerchantDetail | null>(null)
-const certs = ref<MerchantCert[]>([])
-const platformCerts = ref<PlatformCert[]>([])
+const merchant = ref<MerchantView | null>(null)
+const certs = ref<CertView[]>([])
+const platformCerts = ref<PlatformCertView[]>([])
+const secrets = ref<SecretsStatus | null>(null)
 const loading = ref(false)
 const certLoading = ref(false)
+const refreshing = ref(false)
 const errorMessage = ref('')
+const includeRetired = ref(false)
 
 function expiringSoon(notAfter: string): boolean {
   const days = daysUntil(notAfter)
@@ -367,7 +409,7 @@ async function loadMerchant(): Promise<void> {
 async function loadCerts(): Promise<void> {
   certLoading.value = true
   try {
-    certs.value = await listMerchantCerts(merchantId.value)
+    certs.value = await listMerchantCerts(merchantId.value, includeRetired.value)
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '加载证书失败')
   } finally {
@@ -380,6 +422,14 @@ async function loadPlatformCerts(): Promise<void> {
     platformCerts.value = await listPlatformCerts()
   } catch {
     platformCerts.value = []
+  }
+}
+
+async function loadSecrets(): Promise<void> {
+  try {
+    secrets.value = await getSecretsStatus(merchantId.value)
+  } catch {
+    secrets.value = null
   }
 }
 
@@ -401,10 +451,9 @@ async function submitFee(): Promise<void> {
   }
   feeSaving.value = true
   try {
-    await patchMerchant(merchantId.value, { feeRateBp: Math.round(percent * 100) })
+    merchant.value = await updateMerchant(merchantId.value, { feeRateBp: Math.round(percent * 100) })
     ElMessage.success('费率已更新')
     feeVisible.value = false
-    await loadMerchant()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '更新费率失败')
   } finally {
@@ -415,9 +464,8 @@ async function submitFee(): Promise<void> {
 /* ---- 启停用 ---- */
 async function onEnable(): Promise<void> {
   try {
-    await enableMerchant(merchantId.value)
+    merchant.value = await enableMerchant(merchantId.value)
     ElMessage.success('商户已启用')
-    await loadMerchant()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '启用失败')
   }
@@ -439,10 +487,9 @@ async function submitDisable(): Promise<void> {
   }
   disabling.value = true
   try {
-    await disableMerchant(merchantId.value, disableReason.value.trim())
+    merchant.value = await disableMerchant(merchantId.value, disableReason.value.trim())
     ElMessage.success('商户已停用')
     disableVisible.value = false
-    await loadMerchant()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '停用失败')
   } finally {
@@ -461,16 +508,15 @@ function openBindSubAppId(): void {
 }
 
 async function submitBind(): Promise<void> {
-  if (!/^wx[0-9a-f]{16}$/i.test(bindInput.value.trim())) {
+  if (!/^wx[0-9a-fA-F]{16}$/.test(bindInput.value.trim())) {
     ElMessage.warning('AppID 格式不正确（wx + 16 位十六进制）')
     return
   }
   binding.value = true
   try {
-    await bindSubAppId(merchantId.value, bindInput.value.trim())
+    merchant.value = await bindSubAppId(merchantId.value, bindInput.value.trim())
     ElMessage.success('AppID 已绑定')
     bindVisible.value = false
-    await loadMerchant()
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '绑定失败')
   } finally {
@@ -518,39 +564,28 @@ async function submitCert(): Promise<void> {
   if (!valid) return
   certSaving.value = true
   try {
-    await createMerchantCert(merchantId.value, {
+    await importMerchantCert(merchantId.value, {
       serialNo: certForm.serialNo.trim(),
       privateKeyPem: certForm.privateKeyPem,
       notBefore: new Date(certForm.notBefore).toISOString(),
       notAfter: new Date(certForm.notAfter).toISOString(),
     })
-    ElMessage.success('证书已上传')
+    ElMessage.success('证书已导入（原使用中的证书已转为轮换并存期）')
     certVisible.value = false
     await loadCerts()
-    await loadMerchant()
   } catch (error) {
-    ElMessage.error(error instanceof ApiError ? error.message : '上传证书失败')
+    ElMessage.error(error instanceof ApiError ? error.message : '导入证书失败')
   } finally {
     certSaving.value = false
-  }
-}
-
-async function onRotate(row: MerchantCert): Promise<void> {
-  try {
-    await rotateCert(row.id)
-    ElMessage.success('证书已轮换')
-    await loadCerts()
-  } catch (error) {
-    ElMessage.error(error instanceof ApiError ? error.message : '轮换失败')
   }
 }
 
 const revokeVisible = ref(false)
 const revoking = ref(false)
 const revokeReason = ref('')
-const revokeTarget = ref<MerchantCert | null>(null)
+const revokeTarget = ref<CertView | null>(null)
 
-function openRevoke(row: MerchantCert): void {
+function openRevoke(row: CertView): void {
   revokeTarget.value = row
   revokeReason.value = ''
   revokeVisible.value = true
@@ -575,39 +610,60 @@ async function submitRevoke(): Promise<void> {
   }
 }
 
+async function onRefreshPlatformCerts(): Promise<void> {
+  refreshing.value = true
+  try {
+    const count = await refreshPlatformCerts()
+    ElMessage.success(`平台证书已刷新，覆盖 ${count} 个商户`)
+    await loadPlatformCerts()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '刷新平台证书失败')
+  } finally {
+    refreshing.value = false
+  }
+}
+
+/* ---- 密钥 ---- */
+const secretVisible = ref(false)
+const secretSaving = ref(false)
+const secretInput = ref('')
+const secretKind = ref<'apiV3Key' | 'appSecret'>('apiV3Key')
+
+function openSecretDialog(kind: 'apiV3Key' | 'appSecret'): void {
+  secretKind.value = kind
+  secretInput.value = ''
+  secretVisible.value = true
+}
+
+async function submitSecret(): Promise<void> {
+  const secret = secretInput.value.trim()
+  if (secret.length !== 32) {
+    ElMessage.warning('密钥必须为 32 个字符')
+    return
+  }
+  secretSaving.value = true
+  try {
+    if (secretKind.value === 'apiV3Key') await setApiV3Key(merchantId.value, secret)
+    else await setAppSecret(merchantId.value, secret)
+    ElMessage.success('密钥已更新')
+    secretVisible.value = false
+    secretInput.value = ''
+    await loadSecrets()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '设置密钥失败')
+  } finally {
+    secretSaving.value = false
+  }
+}
+
 onMounted(async () => {
   await loadMerchant()
-  await Promise.all([loadCerts(), loadPlatformCerts()])
+  await Promise.all([loadCerts(), loadPlatformCerts(), loadSecrets()])
 })
 </script>
 
 <style scoped>
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 16px;
-}
-
-.stat {
-  background: #f8fafc;
-  border-radius: 8px;
-  padding: 12px 14px;
-}
-
-.stat__label {
-  font-size: 12px;
-  color: var(--wxmc-text-secondary);
-  margin-bottom: 4px;
-}
-
-.stat__value {
-  font-family: var(--wxmc-mono);
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.subappid-row {
+.inline-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -615,7 +671,41 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
+.secret-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.secret-item {
+  border: 1px solid var(--wxmc-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #fafbfd;
+}
+
+.secret-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.secret-item__desc {
+  font-size: 12px;
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+
 .toolbar {
   margin-bottom: 4px;
+}
+
+@media (max-width: 1000px) {
+  .secret-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

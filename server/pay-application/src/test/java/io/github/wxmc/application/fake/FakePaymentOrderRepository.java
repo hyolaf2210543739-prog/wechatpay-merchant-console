@@ -10,6 +10,7 @@ import io.github.wxmc.domain.order.PaymentOrder;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -151,12 +152,20 @@ public final class FakePaymentOrderRepository implements PaymentOrderRepository 
         return new CursorPage<>(matched, null);
     }
 
+    /**
+     * 报表口径取数：<b>按 {@code paid_at} 落在当日</b>，且包含"已支付但随后退款/已全退"的订单。
+     *
+     * <p>按 {@code created_at} + 当前状态 PAID 过滤会把"当日支付当日全额退款"的订单漏掉，
+     * 结果是退款率 > 100%、实收为负（企划书 13.7）。</p>
+     */
     @Override
     public Iterator<PaymentOrder> streamPaidOrdersOfDay(long merchantId, Instant dayStart, Instant dayEnd) {
         return snapshot().stream()
             .filter(order -> order.merchantId() == merchantId)
             .filter(order -> order.status().isPaidLike())
-            .filter(order -> !order.createdAt().isBefore(dayStart) && order.createdAt().isBefore(dayEnd))
+            .filter(order -> order.paidAt() != null)
+            .filter(order -> !order.paidAt().isBefore(dayStart) && order.paidAt().isBefore(dayEnd))
+            .sorted(Comparator.comparingLong(PaymentOrder::id))
             .iterator();
     }
 

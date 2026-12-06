@@ -1,0 +1,35 @@
+# =============================================================================
+# Docker 构建上下文排除清单（web/ 目录版）
+#
+# 生效条件：仅当把**本目录**（web/）作为构建上下文时才生效，例如 CI 里单独构建：
+#   docker build -t wxmc-web:dev -f Dockerfile web/
+# 默认编排（deploy/docker-compose.yml）使用仓库根目录作为上下文，
+# 此时以**根目录**的 .dockerignore 为准。
+#
+# 为什么这里一定要排掉 node_modules 与 dist：
+#   node_modules 动辄几百 MB 且含平台相关二进制，进了上下文会让构建慢 10 倍以上；
+#   dist/ 是上一次的构建产物，若不排除，本地残留的旧产物可能污染 COPY 结果。
+# =============================================================================
+
+# ---- 依赖与产物（镜像内重新 install/build）----
+node_modules
+dist
+dist-ssr
+.vite
+coverage
+playwright-report
+test-results
+*.local
+
+# ---- 本地环境变量（VITE_* 只影响开发期，不该进镜像）----
+.env
+.env.*
+!.env.example
+
+# ---- 编辑器 / 操作系统 ----
+**/.DS_Store
+**/.idea
+**/.vscode
+**/*.swp
+*.log
+pnpm-debug.log*

@@ -1,65 +1,88 @@
 /**
- * 错误码 → 中文文案（企划书 8：5 位数字分段，message 不暴露内部异常）。
+ * 错误码 → 中文文案（对齐后端 `io.github.wxmc.domain.common.ErrorCodes`）。
  *
- * 1xxxx 通用 / 2xxxx 商户 / 3xxxx 订单 / 4xxxx 退款 / 5xxxx 对账 /
- * 6xxxx 用户与角色 / 7xxxx 审计与系统
+ * 段位：1xxxx 通用/认证、2xxxx 商户与证书、3xxxx 订单、4xxxx 退款、
+ *       5xxxx 对账、6xxxx 报表、7xxxx 权限与审计。
+ *
+ * `message` 由后端给出且不含内部细节，但前端仍优先用本地码表：
+ * 文案可控、可统一语气，且后端换措辞不会打乱 UI。
  */
 
-export const SUCCESS_CODE = 0
+/** 成功码（后端是字符串 "0"） */
+export const SUCCESS_CODE = '0'
 
-/** 业务错误码 → 面向运营的中文提示 */
-export const ERROR_MESSAGES: Record<number, string> = {
-  10001: '请求参数不合法，请检查后重试',
-  10002: '登录已过期，请重新登录',
-  10003: '当前账号没有该操作权限',
-  10004: '登录凭证已失效，请重新登录',
-  10005: '会话已失效，请重新登录',
-  10006: '操作太频繁了，请稍后再试',
-  10007: '服务开小差了，请稍后重试',
-  10008: '动态验证码不正确或已过期',
-  10009: '账号或密码错误',
-  10010: '账号已被锁定，请联系管理员',
-  10011: '原密码不正确',
-  10012: '已绑定动态验证码，请先解绑',
-  10013: '接口版本已废弃，请升级前端',
+/** 需要刷新访问令牌的认证错误（登录态无效） */
+export const AUTH_REFRESH_CODES = ['10002']
 
-  20001: '商户不存在',
-  20002: '商户当前状态不允许该操作',
-  20003: '商户号已存在',
-  20004: '该子商户 AppID 已绑定其他商户',
-  20005: '证书不存在',
-  20006: '证书已过期或已吊销',
-  20007: '证书序列号重复',
-  20008: '私钥格式不正确',
+/** 令牌重放：整族令牌已作废，必须重新登录，绝不能再刷新 */
+export const TOKEN_REUSED = '10009'
 
-  30001: '订单不存在',
-  30002: '订单当前状态不允许该操作',
-  30003: '订单已支付，无法关闭',
-  30004: '金额不合法',
-  30005: '向微信查单失败，请稍后重试',
-  30006: '商户与门店不匹配',
+/** 需要先完成动态码绑定/验证 */
+export const MFA_REQUIRED = '10008'
 
-  40001: '退款单不存在',
-  40002: '退款金额超出可退金额',
-  40003: '大额退款需双人复核，请提交复核',
-  40004: '退款当前状态不允许该操作',
-  40005: '退款需不同账号复核，不能自审自批',
-  40006: '退款金额必须大于 0',
+export const ERROR_MESSAGES: Record<string, string> = {
+  // ---- 1xxxx 通用 ----
+  '10001': '请求参数不合法，请检查后重试',
+  '10002': '登录状态无效，请重新登录',
+  '10003': '没有该操作的权限',
+  '10004': '操作太频繁，请稍后再试',
+  '10005': '请勿重复提交',
+  '10006': '请求的资源不存在',
+  '10007': '服务暂时不可用，请稍后重试',
+  '10008': '请先绑定动态验证码后再继续',
+  '10009': '令牌已重用，为保护账号安全请重新登录',
 
-  50001: '对账批次不存在',
-  50002: '该日期的对账任务正在执行中',
-  50003: '该差异已处理，请刷新后查看',
-  50004: '对账报告生成失败',
-  50005: '对账单文件校验失败（SHA256 不一致）',
+  // ---- 2xxxx 商户与证书 ----
+  '20001': '商户不存在',
+  '20002': '商户已停用，无法发起交易',
+  '20003': '商户未绑定 AppID',
+  '20004': '证书已过期',
+  '20005': '证书轮换失败',
+  '20006': '密钥解密失败，请检查 KEK 配置',
+  '20007': '未知的密钥版本，请检查 KEK 轮换记录',
 
-  60001: '用户不存在',
-  60002: '角色不存在',
-  60003: '角色仍被用户引用，无法删除',
-  60004: '用户名已存在',
+  // ---- 3xxxx 订单 ----
+  '30001': '订单不存在',
+  '30002': '订单号重复',
+  '30003': '订单当前状态不允许该操作',
+  '30004': '订单金额不合法',
+  '30005': '订单已支付，无法关闭',
+  '30006': '渠道调用失败，请稍后重试',
+  '30007': '订单已关闭',
 
-  70001: '审计哈希链校验未通过，请联系安全负责人',
-  70002: '系统配置不存在',
+  // ---- 4xxxx 退款 ----
+  '40001': '退款单不存在',
+  '40002': '退款金额超出可退余额',
+  '40003': '退款当前状态不允许该操作',
+  '40004': '大额退款需双人复核',
+  '40005': '退款单重复提交',
+
+  // ---- 5xxxx 对账 ----
+  '50001': '账单下载失败',
+  '50002': '账单格式不合法',
+  '50003': '账单汇总金额与明细不一致',
+  '50004': '对账批次不存在',
+  '50005': '对账差异不存在',
+  '50006': '该差异已结案，请刷新后查看',
+
+  // ---- 6xxxx 报表 ----
+  '60001': '报表时间范围不合法',
+
+  // ---- 7xxxx 权限与审计 ----
+  '70001': '权限不足',
+  '70002': '请求超出你的数据范围',
+  '70003': '审计哈希链校验未通过，请联系安全负责人',
+  '70004': '账号已被锁定，请稍后再试',
+  '70005': '动态验证码不正确',
 }
+
+/**
+ * 同码多义的错误：这些码的后端 message 更具体，优先展示后端文案。
+ * - 10001 参数校验：后端会指出是哪个字段不合法
+ * - 10002 未认证：可能是"登录状态无效"，也可能是登录时的"用户名或密码不正确"
+ * - 70005 动态码：可能过期、可能错误
+ */
+const PREFER_BACKEND_MESSAGE = new Set(['10001', '10002', '70005'])
 
 /** HTTP 状态码兜底文案 */
 const HTTP_FALLBACK: Record<number, string> = {
@@ -77,28 +100,62 @@ const HTTP_FALLBACK: Record<number, string> = {
   504: '请求超时，请稍后重试',
 }
 
+/** 归一化错误码：后端是字符串，兼容 mock/历史数据里的数字 */
+export function normalizeCode(code: unknown): string {
+  if (typeof code === 'string') return code
+  if (typeof code === 'number' && Number.isFinite(code)) return String(code)
+  return ''
+}
+
 /**
- * 解析最终展示文案。
- * 优先用本地码表（可控、不含内部细节），其次用后端 message，最后用 HTTP 兜底。
+ * 解析最终展示文案：本地码表 → HTTP 兜底 → 后端 message → 通用兜底。
  */
 export function resolveErrorMessage(
-  code: number | null | undefined,
+  code: string | number | null | undefined,
   backendMessage?: string | null,
   httpStatus?: number,
 ): string {
-  if (typeof code === 'number' && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code]
+  const normalized = normalizeCode(code)
+  if (
+    normalized &&
+    PREFER_BACKEND_MESSAGE.has(normalized) &&
+    backendMessage &&
+    backendMessage.trim() !== ''
+  ) {
+    return backendMessage
+  }
+  if (normalized && ERROR_MESSAGES[normalized]) return ERROR_MESSAGES[normalized]
   if (httpStatus !== undefined && HTTP_FALLBACK[httpStatus]) return HTTP_FALLBACK[httpStatus]
   if (backendMessage && backendMessage.trim() !== '') return backendMessage
   return '请求失败，请稍后重试'
 }
 
-/** 是否为「需要重新登录」类错误 */
-export function isAuthError(code: number | null | undefined, httpStatus?: number): boolean {
-  if (httpStatus === 401) return true
-  return code === 10002 || code === 10004 || code === 10005
+/** 是否为业务码成功（后端用字符串 "0"） */
+export function isSuccessCode(code: unknown): boolean {
+  return normalizeCode(code) === SUCCESS_CODE
 }
 
-/** 是否为业务码成功 */
-export function isSuccessCode(code: unknown): boolean {
-  return code === SUCCESS_CODE || code === '0' || code === 200 || code === '200'
+/** 是否需要刷新访问令牌（登录态无效） */
+export function isRefreshableAuthError(code: string | number | null | undefined, httpStatus?: number): boolean {
+  const normalized = normalizeCode(code)
+  if (AUTH_REFRESH_CODES.includes(normalized)) return true
+  // 只有 401 且没有业务码时才按登录态失效处理
+  return httpStatus === 401 && normalized === ''
+}
+
+/** 令牌重放（整族令牌作废，不能再刷新） */
+export function isTokenReused(code: string | number | null | undefined): boolean {
+  return normalizeCode(code) === TOKEN_REUSED
+}
+
+/** 需要先绑定动态码 */
+export function isMfaRequired(code: string | number | null | undefined): boolean {
+  return normalizeCode(code) === MFA_REQUIRED
+}
+
+/** 是否为「需要重新登录」类错误（含令牌重放） */
+export function isAuthError(code: string | number | null | undefined, httpStatus?: number): boolean {
+  const normalized = normalizeCode(code)
+  if (normalized === '10002' || normalized === '10009') return true
+  return httpStatus === 401
 }

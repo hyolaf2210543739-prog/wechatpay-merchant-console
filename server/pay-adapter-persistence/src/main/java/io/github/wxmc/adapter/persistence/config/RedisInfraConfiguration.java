@@ -18,6 +18,7 @@ import io.github.wxmc.application.port.LockRegistry;
 import io.github.wxmc.application.port.LoginAttemptStore;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -70,7 +71,15 @@ public class RedisInfraConfiguration {
         return new RedisLiveMetricsCache(redis, new InMemoryLiveMetricsCache());
     }
 
+    /**
+     * 登录失败计数与锁定。
+     *
+     * <p>用 {@code @ConditionalOnMissingBean} 把定义权留给上层：认证相关的 Web 适配层如果
+     * 自己实现了更贴合的安全策略（例如按 IP 段限流、告警联动），只要先注册同名类型的 Bean，
+     * 这里就自动让位，避免"同类型两个 Bean 导致注入歧义"。</p>
+     */
     @Bean
+    @ConditionalOnMissingBean(LoginAttemptStore.class)
     public LoginAttemptStore loginAttemptStore(RedisAvailability redis, Clock clock) {
         return new RedisLoginAttemptStore(redis, new InMemoryLoginAttemptStore(clock));
     }

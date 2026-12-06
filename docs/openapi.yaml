@@ -1,0 +1,2431 @@
+openapi: 3.0.3
+info:
+  title: 微信支付多商户管理后台 · API
+  version: 0.1.0
+  description: |
+    管理端 REST API、小程序端开放接口与回调网关。
+
+    全局约定：
+    - 金额字段一律为**整数「分」**，字段名以 `Cents` 结尾；
+    - 时间一律 ISO-8601 UTC（如 `2026-12-06T03:30:12Z`）；
+    - 统一响应体为 `{code, message, data, trace_id}`，成功时 `code` 为字符串 `"0"`；
+    - 列表接口使用游标分页（`cursor` + `limit`），返回 `{items, nextCursor}`；
+    - 写接口支持 `Idempotency-Key` 头（24 小时，`/auth/**` 除外）；
+    - 数据范围由访问令牌推导，请求里的 `merchantId` 只是筛选条件，不是授权依据。
+
+    本文档与仓库代码（`server/pay-adapter-web/.../api/*.java`）逐字段对齐；仍属 0.1.0，破坏性变更会升版本。
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: /api/v1
+    description: 同源部署（推荐，Nginx 反代到应用）
+  - url: http://127.0.0.1:8080/api/v1
+    description: 本地开发
+
+tags:
+  - name: auth
+    description: 认证与 MFA
+  - name: merchant
+    description: 商户与证书密钥
+  - name: order
+    description: 订单
+  - name: refund
+    description: 退款
+  - name: reconcile
+    description: 对账与差异处理
+  - name: report
+    description: 报表与看板
+  - name: audit
+    description: 审计日志与哈希链
+  - name: user
+    description: 用户、角色与权限
+  - name: system
+    description: 健康检查与配置
+  - name: public
+    description: 小程序端（独立 2 小时令牌）
+  - name: callback
+    description: 微信支付回调（验签，非令牌）
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---------------------------------------------------------------------------
+  # 认证
+  # ---------------------------------------------------------------------------
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 账号密码登录（MFA 用户返回挑战令牌）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: 成功；`requiresMfa=true` 时不含访问令牌
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/mfa/verify:
+    post:
+      tags: [auth]
+      summary: 动态码换取访问令牌
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MfaVerifyRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPairResponse' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: 刷新令牌（一次性使用 + 轮换，重放即撤销全家族）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPairResponse' }
+        '401':
+          description: 令牌无效；`10009` 表示检测到重放
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出（撤销整个会话家族）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 当前用户信息（角色、权限点、数据范围）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/password:
+    post:
+      tags: [auth]
+      summary: 修改口令（成功后撤销该用户全部会话）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+        '400':
+          description: 口令不满足策略（长度 >= 12、至少三类字符、不含用户名等）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /auth/mfa/bind:
+    post:
+      tags: [auth]
+      summary: 开始绑定 TOTP（返回 Base32 密钥与 otpauth 链接）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MfaBindResponse' }
+
+  /auth/mfa/bind/confirm:
+    post:
+      tags: [auth]
+      summary: 用动态码确认绑定
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: '123456' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 商户与证书
+  # ---------------------------------------------------------------------------
+  /merchants:
+    get:
+      tags: [merchant]
+      summary: 商户列表（按数据范围过滤）
+      description: 需要权限点 `merchant:read`。
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, ACTIVE, DISABLED, EXPIRED] }
+        - name: keyword
+          in: query
+          description: 按商户名称或商户号模糊匹配
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 500 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [merchant]
+      summary: 新增商户
+      description: 需要权限点 `merchant:manage`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMerchantRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /merchants/{id}:
+    get:
+      tags: [merchant]
+      summary: 商户详情
+      description: 需要权限点 `merchant:read`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+    patch:
+      tags: [merchant]
+      summary: 修改商户（当前仅费率生效）
+      description: 需要权限点 `merchant:manage`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                feeRateBp:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+                  description: 费率（基点，60 = 0.6%）
+                  example: 60
+                contactName: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /merchants/{id}/enable:
+    post:
+      tags: [merchant]
+      summary: 启用商户（校验有效证书与 sub_appid 绑定）
+      description: |
+        需要权限点 `merchant:manage`。启用前强制校验：
+        至少一张 ACTIVE 证书；特约商户必须已绑定并授权 `sub_appid`（否则 `20003`）。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+        '400':
+          description: '`20004` 无有效证书 / `20003` sub_appid 未绑定'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /merchants/{id}/disable:
+    post:
+      tags: [merchant]
+      summary: 停用商户（历史订单仍可查可退）
+      description: 需要权限点 `merchant:manage`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 255 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+
+  /merchants/{id}/sub-app-id:
+    post:
+      tags: [merchant]
+      summary: 绑定特约商户小程序 AppID
+      description: 需要权限点 `merchant:manage`。仅 `SUB_MERCHANT` 需要；格式 `^wx[0-9a-f]{16}$`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subAppId]
+              properties:
+                subAppId: { type: string, example: wx1234567890abcdef }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /merchants/{id}/certs:
+    get:
+      tags: [merchant]
+      summary: 商户证书列表（永不返回私钥）
+      description: 需要权限点 `merchant:read`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+        - name: includeRetired
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CertListResponse' }
+    post:
+      tags: [merchant]
+      summary: 导入商户 API 证书（私钥立即信封加密）
+      description: |
+        需要权限点 `cert:manage`。导入后旧证书由 `ACTIVE` 转为 `ROTATING`，
+        保留 24 小时用于验签存量报文，之后由定时任务退役。
+      parameters:
+        - $ref: '#/components/parameters/MerchantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportCertRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CertResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /certs/{certId}/revoke:
+    post:
+      tags: [merchant]
+      summary: 吊销商户证书
+      description: 需要权限点 `cert:manage`。
+      parameters:
+        - name: certId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /platform-certs:
+    get:
+      tags: [merchant]
+      summary: 微信平台证书只读视图（数据源为进程内缓存）
+      description: 需要权限点 `cert:manage`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlatformCertListResponse' }
+
+  /platform-certs/refresh:
+    post:
+      tags: [merchant]
+      summary: 手动强刷平台证书
+      description: 需要权限点 `cert:manage`。返回成功刷新的商户数量。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IntResponse' }
+
+  /merchants/{merchantId}/api-v3-key:
+    post:
+      tags: [merchant]
+      summary: 配置商户 APIv3 密钥（回调解密依赖）
+      description: 需要权限点 `cert:manage`。明文只在内存中，服务端立即信封加密。
+      parameters:
+        - $ref: '#/components/parameters/MerchantIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [secret]
+              properties:
+                secret:
+                  type: string
+                  description: APIv3 密钥（32 字符），只写不读
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /merchants/{merchantId}/app-secret:
+    post:
+      tags: [merchant]
+      summary: 配置小程序 AppSecret（code2session / access_token 依赖）
+      description: 需要权限点 `cert:manage`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [secret]
+              properties:
+                secret: { type: string, description: 只写不读 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /merchants/{merchantId}/secrets/status:
+    get:
+      tags: [merchant]
+      summary: 密钥配置状态（只回答配没配，不回显内容）
+      description: 需要权限点 `cert:manage`。
+      parameters:
+        - $ref: '#/components/parameters/MerchantIdPath'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        additionalProperties: { type: boolean }
+                        example: { apiV3Key: true, appSecret: false }
+
+  # ---------------------------------------------------------------------------
+  # 订单
+  # ---------------------------------------------------------------------------
+  /orders:
+    get:
+      tags: [order]
+      summary: 订单列表（游标分页）
+      description: 需要权限点 `order:read`。
+      parameters:
+        - name: merchantId
+          in: query
+          description: 仅作缩窄条件，授权范围仍由令牌决定
+          schema: { type: integer, format: int64 }
+        - name: storeId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: status
+          in: query
+          description: 可重复传多个，如 `?status=PAID&status=REFUNDING`
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [CREATED, PAYING, PAID, REFUNDING, PARTIAL_REFUNDED, REFUNDED, CLOSED, PAY_FAILED]
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: outTradeNo
+          in: query
+          schema: { type: string }
+        - name: transactionId
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit20'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPageResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [order]
+      summary: 创建订单并向渠道下单（先本地单，再请求微信）
+      description: |
+        需要权限点 `order:fix`。回调地址由服务端配置决定，**请求里没有 notifyUrl**。
+        渠道可重试失败时返回 `status=CREATED` 且 `prepayId=null`（本地单已保留，可稍后重试或重用 `reprepay`）。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrepayResponse' }
+        '400':
+          description: '`10001` 参数非法 / `20002` 商户不可用 / `30006` 渠道失败'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /orders/{outTradeNo}:
+    get:
+      tags: [order]
+      summary: 订单详情（含状态时间线与关联退款）
+      description: 需要权限点 `order:read`。
+      parameters:
+        - $ref: '#/components/parameters/OutTradeNo'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+        '404':
+          description: '`30001` 订单不存在'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /orders/{outTradeNo}/reprepay:
+    post:
+      tags: [order]
+      summary: 重新拉起支付（每次重新下单取新 prepay_id，禁止复用旧凭证）
+      description: |
+        需要权限点 `order:fix`。允许状态 `CREATED` / `PAYING` / `PAY_FAILED`；
+        已支付或已关闭返回 `30003` / `30007`。
+      parameters:
+        - $ref: '#/components/parameters/OutTradeNo'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrepayResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /orders/{outTradeNo}/query:
+    post:
+      tags: [order]
+      summary: 主动查单（四道闸第三道的手动入口）
+      description: 需要权限点 `order:read`。已是终态或已付类状态时直接返回详情。
+      parameters:
+        - $ref: '#/components/parameters/OutTradeNo'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+
+  /orders/{outTradeNo}/close:
+    post:
+      tags: [order]
+      summary: 关单（先关渠道，再关本地）
+      description: 需要权限点 `order:fix`。已收款订单不可关闭，返回 `30005`（应发起退款）。
+      parameters:
+        - $ref: '#/components/parameters/OutTradeNo'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 255 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderResponse' }
+        '409':
+          description: '`30005` 已支付不可关闭'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 退款
+  # ---------------------------------------------------------------------------
+  /refunds:
+    get:
+      tags: [refund]
+      summary: 退款列表（游标分页）
+      description: 需要权限点 `order:read`。
+      parameters:
+        - name: merchantId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: status
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [CREATED, PROCESSING, SUCCESS, FAILED]
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: outRefundNo
+          in: query
+          schema: { type: string }
+        - name: outTradeNo
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit20'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundPageResponse' }
+    post:
+      tags: [refund]
+      summary: 发起退款（命中风控转双人复核，不提交渠道）
+      description: |
+        需要权限点 `refund:create`。可退余额 = 已付 - 已成功退款 - 在途退款；
+        超过则 `40002`。命中风控规则时返回 `requiresApproval=true`，需另一人用
+        `refund:approve` 复核。
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRefundRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResponse' }
+        '400':
+          description: '`40002` 超可退余额 / `40004` 需复核 / `40003` 状态不允许'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /refunds/{outRefundNo}/approve:
+    post:
+      tags: [refund]
+      summary: 退款复核（复核人不得为发起人）
+      description: 需要权限点 `refund:approve`。已复核过时幂等返回当前状态。
+      parameters:
+        - $ref: '#/components/parameters/OutRefundNo'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResponse' }
+
+  /refunds/{outRefundNo}/query:
+    post:
+      tags: [refund]
+      summary: 主动查询退款（收敛异步结果）
+      description: 需要权限点 `refund:create`。
+      parameters:
+        - $ref: '#/components/parameters/OutRefundNo'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefundResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 对账
+  # ---------------------------------------------------------------------------
+  /reconcile/batches:
+    get:
+      tags: [reconcile]
+      summary: 某账期的对账批次列表
+      description: 需要权限点 `reconcile:read`。
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: 账单日期（T-1），格式 `yyyy-MM-dd`
+          schema: { type: string, format: date, example: '2026-12-05' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchListResponse' }
+
+  /reconcile/run:
+    post:
+      tags: [reconcile]
+      summary: 触发某日的日终对账（交易/退款/资金三类账单）
+      description: 需要权限点 `reconcile:handle`。已成功或运行中的批次会被跳过。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              properties:
+                date: { type: string, format: date, example: '2026-12-05' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconcileRunResponse' }
+
+  /reconcile/batches/{id}:
+    get:
+      tags: [reconcile]
+      summary: 批次详情（含差异汇总）
+      description: 需要权限点 `reconcile:read`。
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchDetailResponse' }
+        '400':
+          description: '`50004` 批次不存在'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /reconcile/batches/{id}/diffs:
+    get:
+      tags: [reconcile]
+      summary: 批次差异明细
+      description: 需要权限点 `reconcile:read`。
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+        - name: code
+          in: query
+          description: 差异码
+          schema: { type: string, enum: [D01, D02, D03, D04, D05, D06, D07] }
+        - name: onlyOpen
+          in: query
+          schema: { type: boolean, default: true }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DiffListResponse' }
+
+  /reconcile/batches/{batchId}/diffs/{diffId}/handle:
+    post:
+      tags: [reconcile]
+      summary: 处理一条差异（动作受差异码白名单限制）
+      description: |
+        需要权限点 `reconcile:handle`。白名单：
+        D01 -> REBUILD_ORDER/FREEZE/IGNORE；D02/D03/D05/D06 -> FREEZE/IGNORE；
+        D04 -> SYNC_STATUS/IGNORE；D07 -> MARK_DUPLICATE/IGNORE。
+        `IGNORE` 必须填 `note`；已处理差异返回 `50006`。
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+        - name: diffId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [REBUILD_ORDER, MARK_DUPLICATE, SYNC_STATUS, FREEZE, IGNORE]
+                note: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+        '400':
+          description: '`10001` 动作不被该差异码允许 / `50006` 已处理'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /reconcile/batches/{id}/report:
+    get:
+      tags: [reconcile]
+      summary: 下载对账报告（CSV）
+      description: 需要权限点 `reconcile:read`。CSV 带 BOM，单元格做公式注入防护。
+      parameters:
+        - $ref: '#/components/parameters/BatchId'
+        - name: format
+          in: query
+          schema: { type: string, default: csv }
+      responses:
+        '200':
+          description: CSV 文件流
+          content:
+            text/csv:
+              schema: { type: string, format: binary }
+
+  /reconcile/actions:
+    get:
+      tags: [reconcile]
+      summary: 可用的差异处理动作字典（含中文说明）
+      description: 需要权限点 `reconcile:read`。前端不要硬编码动作字典。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CodeLabelListResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 报表
+  # ---------------------------------------------------------------------------
+  /reports/dashboard:
+    get:
+      tags: [report]
+      summary: 仪表盘（今日指标 + 趋势 + 商户排行 + 待办告警）
+      description: 需要权限点 `report:read`。金额单位：分。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DashboardResponse' }
+
+  /reports/daily:
+    get:
+      tags: [report]
+      summary: 日维度报表（≤366 天）
+      description: 需要权限点 `report:read`。
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+        - name: merchantId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: storeId
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DailyRowListResponse' }
+        '400':
+          description: '`60001` 时间范围非法'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /reports/daily/export:
+    get:
+      tags: [report]
+      summary: 导出日维度报表（CSV）
+      description: 需要权限点 `data:export`。
+      parameters:
+        - $ref: '#/components/parameters/FromDate'
+        - $ref: '#/components/parameters/ToDate'
+        - name: merchantId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: storeId
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: CSV 文件流
+          content:
+            text/csv:
+              schema: { type: string, format: binary }
+
+  # ---------------------------------------------------------------------------
+  # 审计
+  # ---------------------------------------------------------------------------
+  /audit:
+    get:
+      tags: [audit]
+      summary: 审计日志检索（游标分页）
+      description: 需要权限点 `audit:read`。审计表只读，没有删除/修改接口。
+      parameters:
+        - name: actorId
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          description: AuditAction 枚举名（大写）
+          schema: { type: string, example: REFUND_CREATE }
+        - name: resourceType
+          in: query
+          schema: { type: string, example: PAYMENT_ORDER }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditPageResponse' }
+
+  /audit/verify:
+    get:
+      tags: [audit]
+      summary: 校验审计哈希链
+      description: 需要权限点 `audit:read`。单次窗口 ≤ 10000 条，超出请缩小窗口。
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChainVerifyResponse' }
+
+  /audit/actions:
+    get:
+      tags: [audit]
+      summary: 必审动作字典
+      description: 需要权限点 `audit:read`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CodeLabelListResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 用户与角色
+  # ---------------------------------------------------------------------------
+  /users:
+    get:
+      tags: [user]
+      summary: 用户列表
+      description: 需要权限点 `user:manage`。
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserListResponse' }
+    post:
+      tags: [user]
+      summary: 新建用户
+      description: 需要权限点 `user:manage`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUserRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /users/{id}/disable:
+    post:
+      tags: [user]
+      summary: 停用用户
+      description: 需要权限点 `user:manage`。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /users/{id}/enable:
+    post:
+      tags: [user]
+      summary: 启用用户
+      description: 需要权限点 `user:manage`。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /users/{id}/reset-password:
+    post:
+      tags: [user]
+      summary: 重置用户口令
+      description: 需要权限点 `user:manage`。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /users/{id}/roles:
+    post:
+      tags: [user]
+      summary: 替换用户角色
+      description: 需要权限点 `role:manage`。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roleCodes]
+              properties:
+                roleCodes:
+                  type: array
+                  items: { type: string }
+                  example: [FINANCE]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+
+  /roles:
+    get:
+      tags: [user]
+      summary: 角色列表
+      description: 需要权限点 `role:manage`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleListResponse' }
+    post:
+      tags: [user]
+      summary: 新建或更新角色（upsert）
+      description: 需要权限点 `role:manage`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleRequest' }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmptyResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /permissions:
+    get:
+      tags: [user]
+      summary: 权限点字典（15 个）
+      description: 需要权限点 `role:manage`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CodeLabelListResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 系统
+  # ---------------------------------------------------------------------------
+  /system/health:
+    get:
+      tags: [system]
+      summary: 健康与值班四数（对账差异/悬挂单/到期证书/审计链）
+      description: 需要权限点 `config:manage`。Redis 状态可能是 `UNUSED`（单机未启用）。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /system/config:
+    get:
+      tags: [system]
+      summary: 非敏感配置与口径说明
+      description: 需要权限点 `config:manage`。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfigResponse' }
+
+  # ---------------------------------------------------------------------------
+  # 小程序端（独立令牌）
+  # ---------------------------------------------------------------------------
+  /public/auth/login:
+    post:
+      tags: [public]
+      summary: 小程序登录（code 换业务身份，session_key 永不下发）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appId, code]
+              properties:
+                appId: { type: string, example: wx1234567890abcdef }
+                code:
+                  type: string
+                  description: wx.login 返回的临时 code（一次性使用）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MpLoginResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /public/orders/precheck:
+    post:
+      tags: [public]
+      summary: 可支付性预检（把错误前置）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [merchantId, amountCents]
+              properties:
+                merchantId: { type: integer, format: int64 }
+                storeId: { type: integer, format: int64, nullable: true }
+                amountCents: { type: integer, format: int64, minimum: 1, maximum: 100000000 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PrecheckResponse' }
+
+  /public/orders:
+    post:
+      tags: [public]
+      summary: 统一下单（自动路由到对应 sub_mchid，返回已签名 payParams）
+      description: |
+        需要小程序令牌（`X-Mp-Token` 或 `Authorization: Bearer`）。只支持 JSAPI。
+      parameters:
+        - $ref: '#/components/parameters/MpToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [merchantId, amountCents]
+              properties:
+                merchantId: { type: integer, format: int64 }
+                storeId: { type: integer, format: int64, nullable: true }
+                amountCents: { type: integer, format: int64, minimum: 1, maximum: 100000000 }
+                description: { type: string, maxLength: 128 }
+                attach: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MpPrepayResponse' }
+        '400':
+          description: '`20002` 商户不可用（含预检失败原因）/ `30006` 渠道失败'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+        '401':
+          description: 小程序令牌无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /public/orders/{outTradeNo}/status:
+    get:
+      tags: [public]
+      summary: 支付结果查询（供前端轮询，只允许查自己的单）
+      description: 需要小程序令牌。openid 不匹配时返回 `30001`（不暴露"存在但不属于你"）。
+      parameters:
+        - $ref: '#/components/parameters/OutTradeNo'
+        - $ref: '#/components/parameters/MpToken'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MpOrderStatusResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /public/stores:
+    get:
+      tags: [public]
+      summary: 门店/商户列表（支撑多门店切换）
+      description: 当前实现只返回商户维度一行（storeId 为 null），门店维度待补 StoreRepository。
+      security: []
+      parameters:
+        - name: merchantId
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/StoreView' }
+
+  /public/subscribe-templates:
+    get:
+      tags: [public]
+      summary: 订阅消息模板（模板 ID 由后台配置下发）
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/TemplateView' }
+
+  # ---------------------------------------------------------------------------
+  # 回调（不在 /api/v1 下）
+  # ---------------------------------------------------------------------------
+  /notify/wechat/{merchantId}:
+    post:
+      tags: [callback]
+      summary: 微信支付回调（验签 + 解密 + 幂等落库 + 立即应答）
+      description: |
+        非 `/api` 路径（`servers` 不适用，请用站点根路径拼接）。
+        成功或重复 -> `200 {"code":"SUCCESS","message":"成功"}`；验签失败/报文超限 -> `401`。
+
+        7 步顺序：报文 ≤64KB -> 验签（按 `Wechatpay-Serial` 匹配平台证书）-> 时间戳 ±5 分钟 ->
+        `AEAD_AES_256_GCM` 解密 -> 幂等（`notify_log.uk_notify_dedup`）-> 落库 -> 立即返回 200。
+      security: []
+      parameters:
+        - name: merchantId
+          in: path
+          required: true
+          description: 本地商户主键（由 `WXMC_NOTIFY_URL_TEMPLATE` 拼出）
+          schema: { type: integer, format: int64 }
+        - name: Wechatpay-Serial
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Wechatpay-Signature
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Wechatpay-Timestamp
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Wechatpay-Nonce
+          in: header
+          required: true
+          schema: { type: string }
+        - name: Wechatpay-Signature-Type
+          in: header
+          required: false
+          schema: { type: string, default: WECHATPAY2-SHA256-RSA2048 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 微信回调信封（`resource` 为 AEAD 密文）
+              properties:
+                id: { type: string }
+                event_type: { type: string, example: TRANSACTION.SUCCESS }
+                resource:
+                  type: object
+                  properties:
+                    algorithm: { type: string, example: AEAD_AES_256_GCM }
+                    ciphertext: { type: string }
+                    nonce: { type: string }
+                    associated_data: { type: string }
+      responses:
+        '200':
+          description: 已受理（含重复回调）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: SUCCESS }
+                  message: { type: string, example: 成功 }
+        '401':
+          description: 验签或解密失败（微信会重试）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: FAIL }
+                  message: { type: string, example: 验签或解密失败 }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 管理端访问令牌（15 分钟），`POST /auth/login` +（如需）`/auth/mfa/verify` 获取。
+
+  parameters:
+    MerchantId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    MerchantIdPath:
+      name: merchantId
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    BatchId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64 }
+    OutTradeNo:
+      name: outTradeNo
+      in: path
+      required: true
+      description: 商户订单号（6~32 位，`[0-9A-Za-z_-|]`）
+      schema: { type: string, example: WXMC20261206093012A1B2C3D4 }
+    OutRefundNo:
+      name: outRefundNo
+      in: path
+      required: true
+      schema: { type: string, example: WXRF20261206093012A1B2C3D4 }
+    Cursor:
+      name: cursor
+      in: query
+      description: 上次响应里的 `nextCursor`（不透明串，勿自行拼接）
+      schema: { type: string }
+    Limit20:
+      name: limit
+      in: query
+      description: 页大小上限 100
+      schema: { type: integer, default: 20, maximum: 100 }
+    FromDate:
+      name: from
+      in: query
+      required: true
+      schema: { type: string, format: date }
+    ToDate:
+      name: to
+      in: query
+      required: true
+      schema: { type: string, format: date }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: 幂等键（24 小时）。同 key 同指纹重放首次结果；处理中或指纹不同返回 409。
+      schema: { type: string, example: 9b2f0f1e-6c1c-4b8e-9a00-0d6c1f7a1234 }
+    MpToken:
+      name: X-Mp-Token
+      in: header
+      required: true
+      description: |
+        小程序令牌（也接受 `Authorization: Bearer <token>` 形式）；有效期 2 小时。
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: 参数或状态不允许（`1xxxx` / `2xxxx` / `3xxxx` / `4xxxx` / `5xxxx` / `6xxxx` / `7xxxx`）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Unauthorized:
+      description: 未认证或令牌无效（`10002` / `10008` / `10009`）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Forbidden:
+      description: 功能权限不足（`10003` / `70001`）或数据范围越权（`70002`）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Conflict:
+      description: 幂等冲突（`10005`）或状态冲突（`30002` / `30005` / `40005` / `50006`）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    TooManyRequests:
+      description: 触发限流（`10004` / `70004` / `70005`）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  schemas:
+    ApiResponse:
+      type: object
+      description: 统一响应体。成功时 `code` 为字符串 `"0"`，失败为 5 位数字错误码。
+      required: [code, message]
+      properties:
+        code: { type: string, example: '0' }
+        message: { type: string, example: ok }
+        data: { nullable: true, description: 业务数据，失败时为 null }
+        trace_id:
+          type: string
+          description: 链路标识（32 位十六进制），与日志/审计表一致
+          example: 8f14e45fceea167a5a36dedd4bea2543
+
+    EmptyResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+
+    IntResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { type: integer, format: int64 }
+
+    CodeLabel:
+      type: object
+      properties:
+        code: { type: string }
+        label: { type: string }
+
+    CodeLabelListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/CodeLabel' }
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: admin }
+        password: { type: string, example: 'Demo#Passw0rd!' }
+
+    LoginResult:
+      type: object
+      description: |
+        `requiresMfa=true` 时只有 challengeToken；否则给出令牌对与 expiresInSeconds。
+      properties:
+        requiresMfa: { type: boolean }
+        challengeToken: { type: string, nullable: true }
+        accessToken: { type: string, nullable: true }
+        refreshToken: { type: string, nullable: true }
+        expiresInSeconds: { type: integer, format: int64 }
+        mustChangePassword: { type: boolean }
+
+    LoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/LoginResult' }
+
+    MfaVerifyRequest:
+      type: object
+      required: [challengeToken, code]
+      properties:
+        challengeToken: { type: string }
+        code: { type: string, example: '123456' }
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+
+    TokenPair:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresInSeconds: { type: integer, format: int64, example: 900 }
+
+    TokenPairResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/TokenPair' }
+
+    ChangePasswordRequest:
+      type: object
+      required: [oldPassword, newPassword]
+      properties:
+        oldPassword: { type: string }
+        newPassword: { type: string, minLength: 12, maxLength: 128 }
+
+    MfaBind:
+      type: object
+      properties:
+        secretBase32: { type: string, example: JBSWY3DPEHPK3PXP }
+        otpauthUri:
+          type: string
+          example: otpauth://totp/WXMC%20支付管理后台:admin?secret=JBSWY3DPEHPK3PXP
+
+    MfaBindResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MfaBind' }
+
+    MeResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                userId: { type: integer, format: int64 }
+                username: { type: string }
+                displayName: { type: string }
+                mfaBound: { type: boolean }
+                mustChangePassword: { type: boolean }
+                roles:
+                  type: array
+                  items: { type: string }
+                permissions:
+                  type: array
+                  items: { type: string }
+                  example: [order:read, merchant:read]
+                dataScope:
+                  type: object
+                  properties:
+                    type: { type: string, enum: [ALL, MERCHANT, STORE] }
+                    merchantIds:
+                      type: array
+                      items: { type: integer, format: int64 }
+                    storeIds:
+                      type: array
+                      items: { type: integer, format: int64 }
+
+    MerchantView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        merchantNo: { type: string, example: '1900000109' }
+        merchantName: { type: string }
+        merchantType: { type: string, enum: [NORMAL, SERVICE_PROVIDER, SUB_MERCHANT] }
+        status: { type: string, enum: [PENDING, ACTIVE, DISABLED, EXPIRED] }
+        parentMerchantId: { type: integer, format: int64, nullable: true }
+        appId: { type: string, nullable: true }
+        subAppId: { type: string, nullable: true }
+        subAppIdBound: { type: boolean }
+        feeRateBp:
+          type: integer
+          description: 费率（基点，60 = 0.6%）
+          example: 60
+        feeRatePercent: { type: string, example: '0.6' }
+        contactName: { type: string, nullable: true }
+        disabledReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    MerchantResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MerchantView' }
+
+    MerchantListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/MerchantView' }
+
+    CreateMerchantRequest:
+      type: object
+      required: [merchantNo, merchantName, merchantType, feeRateBp]
+      properties:
+        merchantNo:
+          type: string
+          pattern: '^[0-9A-Za-z]{6,32}$'
+          description: 微信商户号（mchid / sub_mchid）
+        merchantName: { type: string, maxLength: 64 }
+        merchantType: { type: string, enum: [NORMAL, SERVICE_PROVIDER, SUB_MERCHANT] }
+        parentMerchantId:
+          type: integer
+          format: int64
+          nullable: true
+          description: 特约商户必填（所属服务商）
+        appId: { type: string, nullable: true }
+        subAppId: { type: string, nullable: true }
+        feeRateBp: { type: integer, minimum: 0, maximum: 10000, example: 60 }
+        contactName: { type: string, nullable: true, maxLength: 64 }
+
+    CertView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        serialNo: { type: string }
+        status: { type: string, enum: [ACTIVE, ROTATING, EXPIRED, RETIRED] }
+        notBefore: { type: string, format: date-time }
+        notAfter: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        retiredAt: { type: string, format: date-time, nullable: true }
+
+    CertResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/CertView' }
+
+    CertListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/CertView' }
+
+    ImportCertRequest:
+      type: object
+      required: [serialNo, privateKeyPem, notBefore, notAfter]
+      properties:
+        serialNo: { type: string, description: 证书序列号（Wechatpay-Serial） }
+        privateKeyPem:
+          type: string
+          description: 商户 API 私钥 PEM；服务端立即信封加密，不回显、不落日志
+        notBefore: { type: string, format: date-time }
+        notAfter: { type: string, format: date-time }
+
+    PlatformCertView:
+      type: object
+      properties:
+        serialNo: { type: string }
+        notBefore: { type: string, format: date-time }
+        notAfter: { type: string, format: date-time }
+        valid: { type: boolean }
+
+    PlatformCertListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/PlatformCertView' }
+
+    CreateOrderRequest:
+      type: object
+      required: [merchantId, amountCents, payMethod]
+      properties:
+        merchantId: { type: integer, format: int64 }
+        storeId: { type: integer, format: int64, nullable: true }
+        appId: { type: string, nullable: true, description: 缺省取商户主档的 appId }
+        subAppId: { type: string, nullable: true }
+        amountCents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: 金额（分），上限 100 万元
+          example: 12900
+        payMethod:
+          type: string
+          enum: [JSAPI, NATIVE, H5, APP]
+          description: 适配层目前只支持 JSAPI / NATIVE；H5/APP 会返回 30006
+        description: { type: string, nullable: true, maxLength: 128 }
+        payerOpenId:
+          type: string
+          nullable: true
+          description: JSAPI 必填，否则 10001
+        attach: { type: string, nullable: true, maxLength: 128 }
+
+    PrepayView:
+      type: object
+      description: '`status=CREATED` 且 `prepayId` 为空表示本地单已建、渠道下单未成功'
+      properties:
+        outTradeNo: { type: string }
+        prepayId: { type: string, nullable: true }
+        codeUrl: { type: string, nullable: true }
+        status: { type: string, enum: [CREATED, PAYING, PAID, REFUNDING, PARTIAL_REFUNDED, REFUNDED, CLOSED, PAY_FAILED] }
+        expireAt: { type: string, format: date-time, nullable: true }
+        message: { type: string }
+
+    PrepayResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PrepayView' }
+
+    OrderStateLogView:
+      type: object
+      properties:
+        fromStatus: { type: string }
+        toStatus: { type: string }
+        event: { type: string }
+        source: { type: string, enum: [CALLBACK, QUERY, MANUAL, RECONCILE] }
+        sourceLabel: { type: string, example: 回调 }
+        detail: { type: string, nullable: true }
+        occurredAt: { type: string, format: date-time }
+
+    RefundView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        outRefundNo: { type: string }
+        outTradeNo: { type: string }
+        amountCents: { type: integer, format: int64 }
+        status: { type: string, enum: [CREATED, PROCESSING, SUCCESS, FAILED] }
+        channelRefundId: { type: string, nullable: true }
+        reason: { type: string, nullable: true }
+        operatorId: { type: string, nullable: true }
+        requiresApproval: { type: boolean }
+        approvedBy: { type: string, nullable: true }
+        approvedAt: { type: string, format: date-time, nullable: true }
+        failureCode: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time, nullable: true }
+
+    RefundResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/RefundView' }
+
+    OrderView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        outTradeNo: { type: string }
+        merchantId: { type: integer, format: int64 }
+        storeId: { type: integer, format: int64, nullable: true }
+        appId: { type: string, nullable: true }
+        subAppId: { type: string, nullable: true }
+        channel: { type: string, example: WECHAT_PAY }
+        payMethod: { type: string, enum: [JSAPI, NATIVE, H5, APP] }
+        amountCents: { type: integer, format: int64 }
+        paidAmountCents: { type: integer, format: int64 }
+        refundedAmountCents: { type: integer, format: int64 }
+        refundableAmountCents: { type: integer, format: int64 }
+        feeAmountCents: { type: integer, format: int64 }
+        feeRateBp: { type: integer }
+        status: { type: string, enum: [CREATED, PAYING, PAID, REFUNDING, PARTIAL_REFUNDED, REFUNDED, CLOSED, PAY_FAILED] }
+        refundable: { type: boolean }
+        transactionId: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        payerOpenIdMasked:
+          type: string
+          nullable: true
+          description: 脱敏（前 6 后 4）
+          example: oX7Yz1****9Kp2
+        createdAt: { type: string, format: date-time }
+        expireAt: { type: string, format: date-time, nullable: true }
+        paidAt: { type: string, format: date-time, nullable: true }
+        closedAt: { type: string, format: date-time, nullable: true }
+        closeReason: { type: string, nullable: true }
+        stateLogs:
+          type: array
+          items: { $ref: '#/components/schemas/OrderStateLogView' }
+        refunds:
+          type: array
+          items: { $ref: '#/components/schemas/RefundView' }
+
+    OrderResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/OrderView' }
+
+    PageBodyOfOrderView:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderView' }
+        nextCursor:
+          type: string
+          nullable: true
+          description: 为 null 表示没有下一页
+
+    OrderPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PageBodyOfOrderView' }
+
+    PageBodyOfRefundView:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RefundView' }
+        nextCursor: { type: string, nullable: true }
+
+    RefundPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PageBodyOfRefundView' }
+
+    CreateRefundRequest:
+      type: object
+      required: [outTradeNo, amountCents]
+      properties:
+        outTradeNo: { type: string }
+        amountCents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+        reason: { type: string, nullable: true, maxLength: 128 }
+
+    BatchView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        merchantId: { type: integer, format: int64 }
+        billType: { type: string, enum: [TRADE, REFUND, FUND] }
+        billDate: { type: string, format: date }
+        status: { type: string, enum: [RUNNING, SUCCESS, FAILED, CLOSED] }
+        totalCount: { type: integer, format: int64 }
+        totalAmountCents: { type: integer, format: int64 }
+        fileHash: { type: string, nullable: true, description: 账单原文件 SHA256 }
+        failureReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time, nullable: true }
+
+    BatchListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/BatchView' }
+
+    BatchDetailView:
+      allOf:
+        - $ref: '#/components/schemas/BatchView'
+        - type: object
+          properties:
+            diffTotal: { type: integer, format: int64 }
+            diffOpen: { type: integer, format: int64 }
+            assetLossRiskCount: { type: integer, format: int64 }
+            fileName: { type: string, nullable: true }
+            storagePath: { type: string, nullable: true }
+
+    BatchDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/BatchDetailView' }
+
+    ReconcileRunResult:
+      type: object
+      properties:
+        batchesCreated: { type: integer }
+        batchesSucceeded: { type: integer }
+        batchesFailed: { type: integer }
+        diffCount: { type: integer, format: int64 }
+        assetLossRiskCount: { type: integer, format: int64 }
+        failures:
+          type: array
+          items: { type: string }
+
+    ReconcileRunResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/ReconcileRunResult' }
+
+    ReconcileDiffView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        batchId: { type: integer, format: int64 }
+        diffCode: { type: string, enum: [D01, D02, D03, D04, D05, D06, D07] }
+        diffCodeLabel: { type: string, example: 长款 }
+        outTradeNo: { type: string, nullable: true }
+        outRefundNo: { type: string, nullable: true }
+        channelTxnId: { type: string, nullable: true }
+        localAmountCents: { type: integer, format: int64 }
+        channelAmountCents: { type: integer, format: int64 }
+        amountGapCents: { type: integer, format: int64 }
+        detail: { type: string, nullable: true }
+        status: { type: string, enum: [OPEN, HANDLED, IGNORED] }
+        assetLossRisk: { type: boolean }
+        autoFixable: { type: boolean }
+        handledBy: { type: string, nullable: true }
+        handlingAction: { type: string, nullable: true }
+        handledNote: { type: string, nullable: true }
+
+    DiffListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/ReconcileDiffView' }
+
+    DashboardView:
+      type: object
+      properties:
+        today:
+          type: object
+          properties:
+            transactionAmountCents: { type: integer, format: int64 }
+            refundAmountCents: { type: integer, format: int64 }
+            netReceivedAmountCents: { type: integer, format: int64 }
+            feeAmountCents: { type: integer, format: int64 }
+            refundRate: { type: string, example: '2.43%' }
+            orderCount: { type: integer, format: int64 }
+            refundCount: { type: integer, format: int64 }
+        trend:
+          type: array
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+              transactionAmountCents: { type: integer, format: int64 }
+              refundAmountCents: { type: integer, format: int64 }
+              orderCount: { type: integer, format: int64 }
+        topMerchants:
+          type: array
+          items:
+            type: object
+            properties:
+              merchantId: { type: integer, format: int64 }
+              merchantName: { type: string }
+              transactionAmountCents: { type: integer, format: int64 }
+              orderCount: { type: integer, format: int64 }
+        alerts:
+          type: object
+          description: 非零即应被值班看到
+          properties:
+            openDiffs: { type: integer, format: int64 }
+            stuckOrders: { type: integer, format: int64 }
+            certsExpiring: { type: integer, format: int64 }
+            pendingRefunds: { type: integer, format: int64 }
+
+    DashboardResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/DashboardView' }
+
+    DailyRow:
+      type: object
+      properties:
+        statDate: { type: string, format: date }
+        merchantId: { type: string }
+        storeId: { type: integer, format: int64, nullable: true }
+        transactionAmountCents: { type: integer, format: int64 }
+        refundAmountCents: { type: integer, format: int64 }
+        feeAmountCents: { type: integer, format: int64 }
+        netReceivedAmountCents: { type: integer, format: int64 }
+        netSettlementAmountCents: { type: integer, format: int64 }
+        orderCount: { type: integer, format: int64 }
+        refundCount: { type: integer, format: int64 }
+        refundRate: { type: string, example: '2.43%' }
+
+    DailyRowListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/DailyRow' }
+
+    AuditView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        traceId: { type: string }
+        actorType: { type: string, enum: [USER, SYSTEM, API] }
+        actorId: { type: string }
+        action: { type: string, example: REFUND_CREATE }
+        resourceType: { type: string, example: REFUND_ORDER }
+        resourceId: { type: string, nullable: true }
+        ip: { type: string, nullable: true }
+        result: { type: string, enum: [SUCCESS, FAIL, DENIED] }
+        createdAt: { type: string, format: date-time }
+        prevHash: { type: string, nullable: true }
+        hash: { type: string }
+
+    PageBodyOfAuditView:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AuditView' }
+        nextCursor: { type: string, nullable: true }
+
+    AuditPageResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PageBodyOfAuditView' }
+
+    ChainVerifyResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                valid: { type: boolean }
+                checkedCount: { type: integer }
+                brokenIndex: { type: integer, description: 首个异常下标，-1 表示无 }
+                reason: { type: string, nullable: true }
+
+    UserView:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        displayName: { type: string }
+        status: { type: string }
+        mfaEnabled: { type: boolean }
+        roles:
+          type: array
+          items: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        dataScopeType: { type: string, enum: [ALL, MERCHANT, STORE] }
+        mustChangePassword: { type: boolean }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+
+    UserResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/UserView' }
+
+    UserListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/UserView' }
+
+    CreateUserRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, maxLength: 64 }
+        displayName: { type: string, nullable: true, maxLength: 64 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+        roleCodes:
+          type: array
+          items: { type: string }
+          example: [OPERATOR]
+
+    RoleView:
+      type: object
+      properties:
+        code: { type: string, example: FINANCE }
+        name: { type: string, example: 财务 }
+        description: { type: string, nullable: true }
+        permissions:
+          type: array
+          items: { type: string }
+        dataScopeType: { type: string, enum: [ALL, MERCHANT, STORE] }
+
+    RoleListResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/RoleView' }
+
+    RoleRequest:
+      type: object
+      required: [code, name, permissions, dataScopeType]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        permissions:
+          type: array
+          items: { type: string }
+          example: [order:read, refund:create]
+        dataScopeType: { type: string, enum: [ALL, MERCHANT, STORE] }
+        merchantIds:
+          type: array
+          items: { type: integer, format: int64 }
+        storeIds:
+          type: array
+          items: { type: integer, format: int64 }
+
+    HealthResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                version: { type: string, example: 0.1.0 }
+                uptimeSeconds: { type: integer, format: int64 }
+                database:
+                  type: object
+                  properties:
+                    status: { type: string, enum: [UP, DOWN, DEGRADED] }
+                    latencyMs: { type: integer, format: int64 }
+                redis:
+                  type: object
+                  properties:
+                    status:
+                      type: string
+                      enum: [UP, DOWN, UNUSED]
+                      description: '`UNUSED` 表示单机部署未启用 Redis（如实报告）'
+                    latencyMs: { type: integer, format: int64 }
+                openDiffs: { type: integer, format: int64 }
+                stuckOrders: { type: integer, format: int64 }
+                certAlerts:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      merchantId: { type: integer, format: int64 }
+                      serialNo: { type: string }
+                      notAfter: { type: string, format: date-time }
+                      level: { type: integer, description: 0 无风险 / 1 紧急 / 2 关注 }
+                auditChain:
+                  type: object
+                  properties:
+                    valid: { type: boolean }
+                    checkedCount: { type: integer }
+                    reason: { type: string, nullable: true }
+
+    ConfigResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                version: { type: string }
+                timezone: { type: string, example: Asia/Shanghai }
+                currency: { type: string, example: CNY }
+                pageSizeLimit: { type: integer }
+                conventions: { type: string }
+
+    MpLoginResult:
+      type: object
+      properties:
+        token: { type: string }
+        expiresInSeconds: { type: integer, format: int64, example: 7200 }
+        appId: { type: string }
+        businessIdentity: { type: string, description: 本系统内的业务身份（前端只认这个） }
+        unionid: { type: string, nullable: true }
+        merchantId: { type: integer, format: int64, nullable: true }
+        storeId: { type: integer, format: int64, nullable: true }
+
+    MpLoginResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MpLoginResult' }
+
+    PrecheckResult:
+      type: object
+      properties:
+        payable: { type: boolean }
+        reasons:
+          type: array
+          items: { type: string }
+          example: []
+        maxAmountCents: { type: integer, format: int64, example: 100000000 }
+
+    PrecheckResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PrecheckResult' }
+
+    MpPrepayResult:
+      type: object
+      properties:
+        outTradeNo: { type: string }
+        payParams:
+          type: object
+          description: 已按小程序 SDK 要求签好，前端直接交给 wx.requestPayment
+          properties:
+            timeStamp: { type: string }
+            nonceStr: { type: string }
+            package: { type: string, example: prepay_id=wx0612... }
+            signType: { type: string, example: RSA }
+            paySign: { type: string }
+        status: { type: string }
+        expireAtEpochSecond: { type: integer, format: int64 }
+
+    MpPrepayResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MpPrepayResult' }
+
+    MpOrderStatusResponse:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            data:
+              type: object
+              properties:
+                outTradeNo: { type: string }
+                status: { type: string, enum: [CREATED, PAYING, PAID, REFUNDING, PARTIAL_REFUNDED, REFUNDED, CLOSED, PAY_FAILED] }
+                amountCents: { type: integer, format: int64 }
+                paidAmountCents: { type: integer, format: int64 }
+                paidAt: { type: string, format: date-time, nullable: true }
+                terminal: { type: boolean, description: 为 true 时前端停止轮询 }
+
+    StoreView:
+      type: object
+      properties:
+        merchantId: { type: integer, format: int64 }
+        storeId: { type: integer, format: int64, nullable: true }
+        merchantName: { type: string }
+        merchantNo: { type: string }
+
+    TemplateView:
+      type: object
+      properties:
+        key: { type: string, example: pay_success }
+        templateId: { type: string }
+        title: { type: string, example: 支付成功通知 }

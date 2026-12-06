@@ -1,36 +1,52 @@
 /**
- * 后端接口契约类型（严格对应《企划书》第 8 节与后端 api.md）。
+ * 后端接口契约类型 —— 逐字段对齐 `server/pay-adapter-web` 的 record 定义。
  *
- * 约定：
- * - 金额字段一律「分」（整数，number），字段名以 Cents 结尾；
- * - 时间字段一律 ISO-8601 UTC 字符串，展示时转 Asia/Shanghai；
- * - 分页一律游标分页 { items, nextCursor }。
+ * 约定（来自后端，不可自行发挥）：
+ * - 统一响应 `{code, message, data, trace_id}`，`code` 是**字符串**，成功为 `"0"`；
+ * - 分页统一游标 `{items, nextCursor}`；`merchants` / `users` / `roles` 等返回**纯数组**；
+ * - 金额一律整数「分」（`long` → number），字段名以 `Cents` 结尾；
+ * - 时间一律 ISO-8601 Instant（UTC）；报表日期用 `YYYY-MM-DD`；
+ * - `refundRate` / `feeRatePercent` 是后端格式化好的**百分比字符串**（如 `"1.23%"`）。
  */
 
-/** 统一响应包装 */
+/* ------------------------------------------------------------------ */
+/* 通用                                                                */
+/* ------------------------------------------------------------------ */
+
 export interface ApiEnvelope<T> {
-  code: number
+  /** 业务码，字符串；"0" 表示成功 */
+  code: string
   message: string
   data: T
-  trace_id: string
+  trace_id: string | null
 }
 
-/** 游标分页结果 */
 export interface CursorPage<T> {
   items: T[]
   nextCursor: string | null
 }
 
-/** 游标分页查询参数 */
 export interface CursorQuery {
   cursor?: string | null
   limit?: number
 }
 
-/** 日期区间查询参数（值为 "YYYY-MM-DD"，由前端转 ISO） */
+/** 时间区间（ISO-8601 Instant） */
+export interface InstantRangeQuery {
+  from?: string
+  to?: string
+}
+
+/** 日期区间（YYYY-MM-DD） */
 export interface DateRangeQuery {
   from?: string
   to?: string
+}
+
+/** 只有 code + label 的字典项（/reconcile/actions、/audit/actions） */
+export interface CodeLabel {
+  code: string
+  label: string
 }
 
 /* ------------------------------------------------------------------ */
@@ -42,18 +58,21 @@ export interface LoginPayload {
   password: string
 }
 
+/** POST /auth/login 响应；MFA 挑战时 token 为 null 且 expiresInSeconds=0 */
 export interface LoginResult {
   requiresMfa: boolean
   challengeToken: string | null
   accessToken: string | null
   refreshToken: string | null
-  expiresIn: number | null
+  expiresInSeconds: number
+  mustChangePassword: boolean
 }
 
+/** POST /auth/mfa/verify、/auth/refresh 响应 */
 export interface TokenPair {
   accessToken: string
   refreshToken: string
-  expiresIn: number
+  expiresInSeconds: number
 }
 
 export interface MfaVerifyPayload {
@@ -66,17 +85,21 @@ export interface MfaBindResult {
   otpauthUri: string
 }
 
-/** 数据权限范围 */
+export type DataScopeType = 'ALL' | 'MERCHANT' | 'STORE'
+
 export interface DataScope {
-  type: 'ALL' | 'MERCHANT' | 'STORE' | 'SELF'
-  merchantIds: string[]
-  storeIds: string[]
+  type: DataScopeType
+  merchantIds: number[]
+  storeIds: number[]
 }
 
+/** GET /auth/me */
 export interface CurrentUser {
-  userId: string
+  userId: number
   username: string
   displayName: string
+  mfaBound: boolean
+  mustChangePassword: boolean
   roles: string[]
   permissions: string[]
   dataScope: DataScope
@@ -91,70 +114,80 @@ export interface ChangePasswordPayload {
 /* 商户与证书                                                          */
 /* ------------------------------------------------------------------ */
 
-export type MerchantStatus = 'ENABLED' | 'DISABLED' | 'PENDING'
-export type MerchantType = 'DIRECT' | 'SUB' | 'SERVICE_PROVIDER'
+export type MerchantStatus = 'PENDING' | 'ACTIVE' | 'DISABLED' | 'EXPIRED'
+export type MerchantType = 'NORMAL' | 'SERVICE_PROVIDER' | 'SUB_MERCHANT'
 
-export interface Merchant {
-  id: string
+/** GET /merchants 的元素 */
+export interface MerchantView {
+  id: number
   merchantNo: string
   merchantName: string
   merchantType: MerchantType
   status: MerchantStatus
+  parentMerchantId: number | null
   appId: string | null
   subAppId: string | null
   subAppIdBound: boolean
   feeRateBp: number
+  /** 后端已格式化的百分比字符串，如 "0.60%" */
+  feeRatePercent: string
+  contactName: string | null
+  disabledReason: string | null
+  createdAt: string
   updatedAt: string
 }
 
-export interface MerchantDetail extends Merchant {
-  parentMerchantId: string | null
-  contactName: string | null
-  createdAt: string
-  certCount: number
-  todayAmountCents: number
-  monthAmountCents: number
-}
-
-export interface MerchantCreatePayload {
+export interface CreateMerchantPayload {
   merchantNo: string
   merchantName: string
   merchantType: MerchantType
-  parentMerchantId?: string
+  parentMerchantId?: number
   appId?: string
+  subAppId?: string
   feeRateBp: number
   contactName?: string
 }
 
-export interface MerchantPatchPayload {
+export interface UpdateMerchantPayload {
   feeRateBp?: number
   contactName?: string
 }
 
-export type CertStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'REVOKED'
+/** 0 基点范围：0~10000 */
+export const FEE_RATE_BP_MAX = 10000
 
-export interface MerchantCert {
-  id: string
+export type CertStatus = 'ACTIVE' | 'ROTATING' | 'EXPIRED' | 'RETIRED'
+
+/** GET /merchants/{id}/certs 的元素 */
+export interface CertView {
+  id: number
   serialNo: string
   status: CertStatus
   notBefore: string
   notAfter: string
   createdAt: string
+  retiredAt: string | null
 }
 
-export interface MerchantCertCreatePayload {
+export interface ImportCertPayload {
   serialNo: string
   privateKeyPem: string
   notBefore: string
   notAfter: string
 }
 
-export interface PlatformCert {
+/** GET /platform-certs 的元素 */
+export interface PlatformCertView {
   serialNo: string
   notBefore: string
   notAfter: string
-  status: CertStatus
-  fetchedAt: string
+  usable: boolean
+}
+
+/** GET /merchants/{id}/secrets/status */
+export interface SecretsStatus {
+  apiV3KeyConfigured: boolean
+  appSecretConfigured: boolean
 }
 
 /* ------------------------------------------------------------------ */
@@ -165,208 +198,198 @@ export type OrderStatus =
   | 'CREATED'
   | 'PAYING'
   | 'PAID'
-  | 'CLOSED'
   | 'REFUNDING'
+  | 'PARTIAL_REFUNDED'
   | 'REFUNDED'
-  | 'FAILED'
+  | 'CLOSED'
+  | 'PAY_FAILED'
 
-export type PayMethod = 'JSAPI' | 'NATIVE' | 'H5' | 'APP' | 'MINI_PROGRAM'
+export type PayMethod = 'JSAPI' | 'NATIVE' | 'H5' | 'APP'
 
-/** 状态来源：数据可核对性的关键字段（企划书 13.6） */
-export type StateSource = 'CALLBACK' | 'QUERY' | 'MANUAL' | 'RECONCILE' | 'SYSTEM'
+export type OrderEvent =
+  | 'PREPAY_CREATED'
+  | 'PAY_SUCCEEDED'
+  | 'PAY_FAILED'
+  | 'ORDER_CLOSED'
+  | 'REFUND_REQUESTED'
+  | 'REFUND_SUCCEEDED'
+  | 'REFUND_FAILED'
 
-export interface OrderAmounts {
-  /** 订单原始金额 */
-  totalCents: number
-  /** 用户实付金额 */
-  paidCents: number
-  /** 已退金额 */
-  refundedCents: number
-  /** 手续费（逐笔计算后求和，不含浮点） */
-  feeCents: number
-  /** 净入账 = 实收 - 手续费 */
-  netCents: number
-}
+/** 状态变更来源（可核对性的关键字段，企划书 13.6） */
+export type OrderSource = 'CALLBACK' | 'QUERY' | 'MANUAL' | 'RECONCILE'
 
-export interface OrderSummary {
-  outTradeNo: string
-  transactionId: string | null
-  merchantId: string
-  merchantName: string
-  storeId: string | null
-  storeName: string | null
-  status: OrderStatus
-  payMethod: PayMethod
-  description: string
-  amounts: OrderAmounts
-  payerOpenId: string | null
-  createdAt: string
-  paidAt: string | null
-  /** 该订单数据来源标签，详情页展示"本页数据来自哪里" */
-  dataSource: StateSource[]
-  reconcileStatus: 'MATCHED' | 'DIFF' | 'PENDING' | 'NOT_RECONCILED'
-}
-
-export interface OrderStateLog {
-  id: string
+export interface OrderStateLogView {
   fromStatus: OrderStatus | null
   toStatus: OrderStatus
-  source: StateSource
-  operator: string
-  remark: string | null
+  event: OrderEvent
+  source: OrderSource
+  /** 后端给的中文标签，如"回调" */
+  sourceLabel: string
+  detail: string | null
+  occurredAt: string
+}
+
+/** GET /orders/{outTradeNo} 与列表元素 */
+export interface OrderView {
+  id: number
+  outTradeNo: string
+  merchantId: number
+  storeId: number | null
+  appId: string | null
+  subAppId: string | null
+  channel: string
+  payMethod: PayMethod
+  amountCents: number
+  paidAmountCents: number
+  refundedAmountCents: number
+  refundableAmountCents: number
+  feeAmountCents: number
+  feeRateBp: number
+  status: OrderStatus
+  refundable: boolean
+  transactionId: string | null
+  description: string | null
+  /** 后端已脱敏（前 6 后 4） */
+  payerOpenIdMasked: string | null
   createdAt: string
-}
-
-export interface OrderDetail extends OrderSummary {
-  amounts: OrderAmounts
   expireAt: string | null
-  closedReason: string | null
-  prepayId: string | null
-  stateLogs: OrderStateLog[]
-  refunds: RefundSummary[]
-  /** 微信渠道返回的原始报文（已脱敏，仅展示用） */
-  channelRawPayload: string | null
-  /** 对账单批次号（可核对性） */
-  reconcileBatchId: string | null
+  paidAt: string | null
+  closedAt: string | null
+  closeReason: string | null
+  stateLogs: OrderStateLogView[]
+  refunds: RefundView[]
 }
 
-export interface OrderListQuery extends CursorQuery, DateRangeQuery {
-  status?: OrderStatus | ''
-  merchantId?: string
-  storeId?: string
+export interface OrderListQuery extends CursorQuery, InstantRangeQuery {
+  /** 可传多状态，前端拼成逗号分隔（Spring 会拆成 List） */
+  status?: string[]
+  merchantId?: number
+  storeId?: number
   outTradeNo?: string
   transactionId?: string
-  /** 金额区间（分） */
-  minAmountCents?: number
-  maxAmountCents?: number
 }
 
-export interface OrderCreatePayload {
-  merchantId: string
-  storeId?: string
+export interface CreateOrderPayload {
+  merchantId: number
+  storeId?: number
+  appId?: string
+  subAppId?: string
   amountCents: number
   payMethod: PayMethod
-  description: string
+  description?: string
   payerOpenId?: string
+  attach?: string
 }
 
-export interface OrderCreateResult {
+/** POST /orders 与 /orders/{outTradeNo}/reprepay 的响应 */
+export interface PrepayView {
   outTradeNo: string
   prepayId: string
-  codeUrl: string
+  codeUrl: string | null
   status: OrderStatus
-  expireAt: string
-}
-
-export interface OrderQueryResult {
-  outTradeNo: string
-  status: OrderStatus
-  transactionId: string | null
-  paidAt: string | null
-  queriedAt: string
-  message: string
+  expireAt: string | null
+  message: string | null
 }
 
 /* ------------------------------------------------------------------ */
 /* 退款                                                                */
 /* ------------------------------------------------------------------ */
 
-export type RefundStatus =
-  | 'PENDING_APPROVAL'
-  | 'PROCESSING'
-  | 'SUCCESS'
-  | 'FAILED'
-  | 'CLOSED'
+export type RefundStatus = 'CREATED' | 'PROCESSING' | 'SUCCESS' | 'FAILED'
 
-export interface RefundSummary {
+export interface RefundView {
+  id: number
   outRefundNo: string
   outTradeNo: string
-  merchantId: string
-  merchantName: string
-  status: RefundStatus
   amountCents: number
-  reason: string
+  status: RefundStatus
+  channelRefundId: string | null
+  reason: string | null
+  operatorId: string | null
   requiresApproval: boolean
-  createdBy: string
   approvedBy: string | null
+  approvedAt: string | null
+  failureCode: string | null
   createdAt: string
   finishedAt: string | null
 }
 
-export interface RefundListQuery extends CursorQuery, DateRangeQuery {
-  status?: RefundStatus | ''
-  merchantId?: string
+export interface RefundListQuery extends CursorQuery, InstantRangeQuery {
+  status?: string[]
+  merchantId?: number
   outRefundNo?: string
   outTradeNo?: string
 }
 
-export interface RefundCreatePayload {
+export interface CreateRefundPayload {
   outTradeNo: string
   amountCents: number
-  reason: string
-}
-
-export interface RefundCreateResult {
-  outRefundNo: string
-  status: RefundStatus
-  requiresApproval: boolean
-}
-
-export interface RefundQueryResult {
-  outRefundNo: string
-  status: RefundStatus
-  amountCents: number
-  queriedAt: string
-  message: string
+  reason?: string
 }
 
 /* ------------------------------------------------------------------ */
 /* 对账                                                                */
 /* ------------------------------------------------------------------ */
 
-export type ReconcileBatchStatus = 'RUNNING' | 'MATCHED' | 'DIFF' | 'FAILED'
-export type BillType = 'TRANSACTION' | 'REFUND' | 'SETTLEMENT'
+export type BillType = 'TRADE' | 'REFUND' | 'FUND'
+export type BatchStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'DIFF' | 'FAILED' | 'MATCHED'
 
-export interface ReconcileBatch {
-  id: string
-  merchantId: string
-  merchantName: string
+/** GET /reconcile/batches 的元素 */
+export interface BatchView {
+  id: number
+  merchantId: number
   billType: BillType
   billDate: string
-  status: ReconcileBatchStatus
+  status: BatchStatus
   totalCount: number
   totalAmountCents: number
-  fileHash: string
+  fileHash: string | null
+  failureReason: string | null
   createdAt: string
-}
-
-export interface ReconcileBatchDetail extends ReconcileBatch {
-  matchedCount: number
-  matchedAmountCents: number
-  diffCount: number
-  assetLossRiskCount: number
   finishedAt: string | null
-  diffSummary: Array<{ diffCode: string; count: number; assetLossRisk: boolean }>
 }
 
-/** 差异码 D01~D07（企划书 13.3） */
+/** GET /reconcile/batches/{id} */
+export interface BatchDetailView {
+  id: number
+  merchantId: number
+  billType: BillType
+  billDate: string
+  status: BatchStatus
+  totalCount: number
+  totalAmountCents: number
+  fileHash: string | null
+  failureReason: string | null
+  createdAt: string
+  finishedAt: string | null
+  diffTotal: number
+  diffOpen: number
+  assetLossRiskCount: number
+  fileName: string | null
+  storagePath: string | null
+}
+
 export type DiffCode = 'D01' | 'D02' | 'D03' | 'D04' | 'D05' | 'D06' | 'D07'
+export type DiffStatus = 'OPEN' | 'HANDLED' | 'IGNORED'
 
-export type DiffStatusCode = 'OPEN' | 'HANDLING' | 'RESOLVED' | 'IGNORED'
-
-export interface ReconcileDiff {
-  id: string
+export interface ReconcileDiffView {
+  id: number
+  batchId: number
   diffCode: DiffCode
   diffCodeLabel: string
   outTradeNo: string | null
   outRefundNo: string | null
   channelTxnId: string | null
-  localAmountCents: number | null
-  channelAmountCents: number | null
-  amountGapCents: number | null
+  localAmountCents: number
+  channelAmountCents: number
+  amountGapCents: number
   detail: string
-  status: DiffStatusCode
+  status: DiffStatus
   assetLossRisk: boolean
+  autoFixable: boolean
+  handledBy: string | null
+  handlingAction: string | null
+  handledNote: string | null
 }
 
 export type DiffHandleAction =
@@ -378,32 +401,43 @@ export type DiffHandleAction =
 
 export interface DiffHandlePayload {
   action: DiffHandleAction
-  note: string
+  note?: string
+}
+
+/** POST /reconcile/run */
+export interface ReconcileRunResult {
+  batchesCreated: number
+  batchesSucceeded: number
+  batchesFailed: number
+  diffCount: number
+  assetLossRiskCount: number
+  failures: string[]
 }
 
 /* ------------------------------------------------------------------ */
 /* 报表                                                                */
 /* ------------------------------------------------------------------ */
 
-export interface DashboardMetrics {
+export interface DashboardToday {
   transactionAmountCents: number
   refundAmountCents: number
   netReceivedAmountCents: number
   feeAmountCents: number
-  refundRate: number
+  /** 后端格式化的百分比字符串，如 "1.23%" */
+  refundRate: string
   orderCount: number
   refundCount: number
 }
 
-export interface DashboardTrendPoint {
+export interface TrendPoint {
   date: string
   transactionAmountCents: number
   refundAmountCents: number
   orderCount: number
 }
 
-export interface DashboardTopMerchant {
-  merchantId: string
+export interface MerchantRank {
+  merchantId: number
   merchantName: string
   transactionAmountCents: number
   orderCount: number
@@ -416,19 +450,19 @@ export interface DashboardAlerts {
   pendingRefunds: number
 }
 
-export interface DashboardReport {
-  today: DashboardMetrics
-  trend: DashboardTrendPoint[]
-  topMerchants: DashboardTopMerchant[]
+export interface DashboardView {
+  today: DashboardToday
+  trend: TrendPoint[]
+  topMerchants: MerchantRank[]
   alerts: DashboardAlerts
 }
 
-export interface DailyReportRow {
+/** GET /reports/daily 的行 */
+export interface DailyRow {
   statDate: string
+  /** 后端返回字符串 */
   merchantId: string
-  merchantName: string
-  storeId: string | null
-  storeName: string | null
+  storeId: number | null
   transactionAmountCents: number
   refundAmountCents: number
   feeAmountCents: number
@@ -436,13 +470,8 @@ export interface DailyReportRow {
   netSettlementAmountCents: number
   orderCount: number
   refundCount: number
-  refundRate: number
-}
-
-export interface DailyReportQuery extends DateRangeQuery {
-  merchantId?: string
-  storeId?: string
-  granularity?: 'day' | 'week' | 'month'
+  /** 后端格式化的百分比字符串 */
+  refundRate: string
 }
 
 /* ------------------------------------------------------------------ */
@@ -451,87 +480,76 @@ export interface DailyReportQuery extends DateRangeQuery {
 
 export type UserStatus = 'ACTIVE' | 'DISABLED' | 'LOCKED'
 
-export interface UserItem {
-  id: string
+/** GET /users 的元素 */
+export interface UserView {
+  id: number
   username: string
   displayName: string
-  mobile: string | null
-  status: UserStatus
+  status: string
+  mfaEnabled: boolean
   roles: string[]
-  mfaBound: boolean
+  permissions: string[]
+  dataScopeType: DataScopeType
+  mustChangePassword: boolean
   lastLoginAt: string | null
-  createdAt: string
 }
 
-export interface UserCreatePayload {
+export interface CreateUserPayload {
   username: string
   displayName: string
   password: string
-  mobile?: string
-  roles?: string[]
+  roleCodes: string[]
 }
 
-export interface UserPatchPayload {
-  displayName?: string
-  mobile?: string
-  status?: UserStatus
-}
-
-export interface RoleItem {
+export interface RoleView {
   code: string
   name: string
-  description: string
+  description: string | null
   permissions: string[]
-  dataScope: DataScope
-  builtin: boolean
-  userCount: number
+  dataScopeType: DataScopeType
 }
 
-export interface RoleUpsertPayload {
+export interface CreateRolePayload {
+  code: string
   name: string
   description?: string
   permissions: string[]
-  dataScope: DataScope
+  dataScopeType: DataScopeType
+  merchantIds?: number[]
+  storeIds?: number[]
 }
 
-export interface PermissionItem {
+export interface PermissionView {
   code: string
-  name: string
-  /** 分组，用于权限矩阵按模块分行 */
-  group: string
-  description?: string
+  label: string
 }
 
 /* ------------------------------------------------------------------ */
 /* 审计                                                                */
 /* ------------------------------------------------------------------ */
 
-export interface AuditLogItem {
-  id: string
+export interface AuditView {
+  id: number
   traceId: string
-  actorType: 'USER' | 'SYSTEM' | 'API'
+  actorType: string
   actorId: string
-  actorName: string
   action: string
-  actionLabel: string
   resourceType: string
   resourceId: string
-  before: string | null
-  after: string | null
   ip: string | null
+  result: string
   createdAt: string
-  /** 本条记录的哈希与指向前一条的哈希 */
-  hash: string
   prevHash: string
+  hash: string
 }
 
-export interface AuditListQuery extends CursorQuery, DateRangeQuery {
+export interface AuditListQuery extends CursorQuery, InstantRangeQuery {
   actorId?: string
   action?: string
   resourceType?: string
 }
 
-export interface AuditVerifyResult {
+export interface ChainView {
   valid: boolean
   checkedCount: number
   brokenIndex: number | null
@@ -542,38 +560,40 @@ export interface AuditVerifyResult {
 /* 系统                                                                */
 /* ------------------------------------------------------------------ */
 
-export interface DependencyHealth {
+export interface DependencyStatus {
   status: 'UP' | 'DOWN' | 'DEGRADED'
-  latencyMs?: number
+  latencyMs: number
 }
 
 export interface CertAlert {
-  merchantId: string
-  merchantName: string
+  merchantId: number
   serialNo: string
   notAfter: string
-  daysLeft: number
+  /** 1=即将到期 2=已过期，数值越大越紧急 */
+  level: number
 }
 
-export interface SystemHealth {
+export interface ChainStatus {
+  valid: boolean
+  checkedCount: number
+  reason: string | null
+}
+
+export interface HealthView {
   version: string
   uptimeSeconds: number
-  db: DependencyHealth
-  redis: DependencyHealth
-  queueBacklog: number
+  database: DependencyStatus
+  redis: DependencyStatus
   openDiffs: number
   stuckOrders: number
   certAlerts: CertAlert[]
-  auditChainValid: boolean
+  auditChain: ChainStatus
 }
 
-export interface SystemConfigItem {
-  key: string
-  value: string
-  description: string
-  /** 是否敏感（敏感项后端返回掩码） */
-  secret: boolean
-  updatedAt: string
+export interface ConfigView {
+  version: string
+  timezone: string
+  currency: string
+  pageSizeLimit: number
+  conventions: string
 }
-
-export type SystemConfig = SystemConfigItem[]

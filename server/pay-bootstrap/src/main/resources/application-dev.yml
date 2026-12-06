@@ -24,12 +24,17 @@ spring:
     init:
       mode: always
       schema-locations: classpath:db/test/h2-schema.sql
-      data-locations: classpath:db/test/h2-demo-data.sql
       continue-on-error: false
   data:
     redis:
       host: localhost
       port: 6379
+
+management:
+  health:
+    # dev 不使用 Redis；否则 /actuator/health 会因 Redis 不可达整体 DOWN（503）
+    redis:
+      enabled: false
 
 wxmc:
   redis:

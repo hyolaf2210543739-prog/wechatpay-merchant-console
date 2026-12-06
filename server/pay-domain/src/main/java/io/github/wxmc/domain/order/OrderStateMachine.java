@@ -24,8 +24,9 @@ public final class OrderStateMachine {
             OrderEvent.PREPAY_CREATED, OrderEvent.PAY_SUCCEEDED, OrderEvent.PAY_FAILED, OrderEvent.ORDER_CLOSED));
         map.put(OrderStatus.PAYING, EnumSet.of(
             OrderEvent.PREPAY_CREATED, OrderEvent.PAY_SUCCEEDED, OrderEvent.PAY_FAILED, OrderEvent.ORDER_CLOSED));
+        // 下单失败后允许用同一 out_trade_no 重试（微信侧幂等），因此 PAY_FAILED 可回到 PAYING
         map.put(OrderStatus.PAY_FAILED, EnumSet.of(
-            OrderEvent.PAY_SUCCEEDED, OrderEvent.ORDER_CLOSED));
+            OrderEvent.PREPAY_CREATED, OrderEvent.PAY_SUCCEEDED, OrderEvent.ORDER_CLOSED));
         map.put(OrderStatus.PAID, EnumSet.of(OrderEvent.REFUND_REQUESTED));
         map.put(OrderStatus.REFUNDING, EnumSet.of(
             OrderEvent.REFUND_REQUESTED, OrderEvent.REFUND_SUCCEEDED, OrderEvent.REFUND_FAILED));

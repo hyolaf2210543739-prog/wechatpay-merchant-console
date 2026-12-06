@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <PageHeader title="系统状态" description="依赖健康、队列积压、卡单与证书告警；异常项会进监控大盘。">
+    <PageHeader title="系统状态" description="依赖健康、卡单与证书告警、审计哈希链状态；异常项会进监控大盘。">
       <template #actions>
         <el-button :loading="loading" @click="load">
           <AppIcon name="refresh" :size="15" style="margin-right: 5px" />刷新
@@ -13,20 +13,19 @@
 
     <template v-if="health">
       <section class="health-row">
-        <MetricCard title="服务版本" icon="system" tone="primary" :value="`v${health.version}`" :hint="`已运行 ${formatDuration(health.uptimeSeconds)}`" />
-        <MetricCard title="数据库" icon="wallet" tone="success" :hint="`延迟 ${health.db.latencyMs ?? '—'} ms`">
-          <StatusTag kind="healthStatus" :status="health.db.status" />
+        <MetricCard
+          title="服务版本"
+          icon="system"
+          tone="primary"
+          :value="`v${health.version}`"
+          :hint="`已运行 ${formatDuration(health.uptimeSeconds)}`"
+        />
+        <MetricCard title="数据库" icon="wallet" tone="success" :hint="`延迟 ${health.database.latencyMs} ms`">
+          <StatusTag kind="healthStatus" :status="health.database.status" />
         </MetricCard>
-        <MetricCard title="Redis" icon="system" tone="info">
+        <MetricCard title="Redis" icon="system" tone="info" :hint="`延迟 ${health.redis.latencyMs} ms`">
           <StatusTag kind="healthStatus" :status="health.redis.status" />
         </MetricCard>
-        <MetricCard
-          title="队列积压"
-          icon="clock"
-          :tone="health.queueBacklog > 100 ? 'danger' : 'warning'"
-          :value="formatCount(health.queueBacklog)"
-          hint="回调/对账任务待处理条数"
-        />
         <MetricCard
           title="支付中卡单"
           icon="warning"
@@ -41,13 +40,23 @@
           :value="formatCount(health.openDiffs)"
           hint="非零即告警"
         />
+        <MetricCard
+          title="证书告警"
+          icon="key"
+          :tone="health.certAlerts.length > 0 ? 'warning' : 'success'"
+          :value="`${health.certAlerts.length} 条`"
+        />
       </section>
 
       <section class="card">
         <div class="card__title">审计哈希链</div>
         <div class="chain-status">
-          <StatusTag kind="healthStatus" :status="health.auditChainValid ? 'UP' : 'DOWN'" />
-          <span>{{ health.auditChainValid ? '哈希链完整，未发现篡改' : '哈希链异常，请立即排查' }}</span>
+          <StatusTag kind="healthStatus" :status="health.auditChain.valid ? 'UP' : 'DOWN'" />
+          <span>
+            {{ health.auditChain.valid ? '哈希链完整，未发现篡改' : '哈希链异常，请立即排查' }}
+            （已校验 {{ formatCount(health.auditChain.checkedCount) }} 条）
+          </span>
+          <span v-if="health.auditChain.reason" class="text-danger">{{ health.auditChain.reason }}</span>
           <el-button link type="primary" @click="router.push('/audit')">去审计日志校验</el-button>
         </div>
       </section>
@@ -55,21 +64,31 @@
       <section class="card">
         <div class="card__title">
           证书到期提醒
-          <small>{{ health.certAlerts.length }} 条</small>
+          <small>{{ health.certAlerts.length }} 条（level 2 = 已过期，1 = 即将到期）</small>
         </div>
         <el-table :data="health.certAlerts" size="small">
-          <el-table-column prop="merchantName" label="商户" min-width="200" show-overflow-tooltip />
-          <el-table-column prop="serialNo" label="证书序列号" min-width="240">
+          <el-table-column label="商户" min-width="200">
+            <template #default="{ row }">{{ nameOf(row.merchantId) }}</template>
+          </el-table-column>
+          <el-table-column label="商户 ID" width="110">
+            <template #default="{ row }"><span class="mono">{{ row.merchantId }}</span></template>
+          </el-table-column>
+          <el-table-column prop="serialNo" label="证书序列号" min-width="260">
             <template #default="{ row }"><span class="mono">{{ row.serialNo }}</span></template>
           </el-table-column>
           <el-table-column label="到期时间" width="180">
             <template #default="{ row }">{{ formatDateTime(row.notAfter) }}</template>
           </el-table-column>
-          <el-table-column label="剩余天数" width="120" align="right" class-name="num-cell">
+          <el-table-column label="紧急程度" width="120">
             <template #default="{ row }">
-              <span :class="row.daysLeft <= 0 ? 'text-danger' : 'text-warning'">
-                {{ row.daysLeft <= 0 ? '已过期' : `${row.daysLeft} 天` }}
-              </span>
+              <el-tag :type="row.level >= 2 ? 'danger' : 'warning'" size="small" effect="plain">
+                {{ row.level >= 2 ? '已过期' : '即将到期' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="goMerchant(row.merchantId)">去处理</el-button>
             </template>
           </el-table-column>
           <template #empty>
@@ -80,28 +99,18 @@
 
       <section class="card">
         <div class="card__title">
-          系统配置
-          <small>敏感项由后端脱敏返回，前端不做任何解密</small>
+          系统约定
+          <small>金额/时间/分页的全局口径，前后端一致</small>
         </div>
-        <el-table :data="config" size="small">
-          <el-table-column prop="key" label="配置项" min-width="260">
-            <template #default="{ row }"><span class="mono">{{ row.key }}</span></template>
-          </el-table-column>
-          <el-table-column prop="value" label="当前值" width="220">
-            <template #default="{ row }">
-              <span class="mono">{{ row.secret ? '******' : row.value }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="description" label="说明" min-width="260" show-overflow-tooltip />
-          <el-table-column label="更新时间" width="170">
-            <template #default="{ row }">
-              <span class="text-secondary">{{ formatDateTime(row.updatedAt) }}</span>
-            </template>
-          </el-table-column>
-          <template #empty>
-            <EmptyState description="暂无配置项" />
-          </template>
-        </el-table>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="系统版本">{{ config?.version ?? health.version }}</el-descriptions-item>
+          <el-descriptions-item label="时区">{{ config?.timezone ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="币种">{{ config?.currency ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="单页上限">{{ config?.pageSizeLimit ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="约定" :span="2">
+            {{ config?.conventions ?? '—' }}
+          </el-descriptions-item>
+        </el-descriptions>
       </section>
     </template>
   </div>
@@ -115,15 +124,18 @@ import AppIcon from '@/components/AppIcon.vue'
 import MetricCard from '@/components/MetricCard.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import { useMerchantOptions } from '@/composables/useMerchantOptions'
 import { fetchHealth, fetchSystemConfig } from '@/api/system'
 import { ApiError } from '@/api/http'
-import type { SystemConfig, SystemHealth } from '@/api/types'
+import type { ConfigView, HealthView } from '@/api/types'
 import { formatDateTime, formatDuration } from '@/utils/datetime'
 import { formatCount } from '@/utils/format'
 
 const router = useRouter()
-const health = ref<SystemHealth | null>(null)
-const config = ref<SystemConfig>([])
+const { nameOf, ensureLoaded } = useMerchantOptions()
+
+const health = ref<HealthView | null>(null)
+const config = ref<ConfigView | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -141,7 +153,13 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(load)
+function goMerchant(merchantId: number): void {
+  void router.push({ name: 'merchant-detail', params: { id: String(merchantId) } })
+}
+
+onMounted(async () => {
+  await Promise.all([load(), ensureLoaded()])
+})
 </script>
 
 <style scoped>
@@ -156,6 +174,7 @@ onMounted(load)
   align-items: center;
   gap: 12px;
   font-size: 13px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 1400px) {
