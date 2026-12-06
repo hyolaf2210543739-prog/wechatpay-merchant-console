@@ -315,6 +315,36 @@ class ApplicationSmokeTest {
         assertThat(oldPassword.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
+    @Test
+    @Order(11)
+    @DisplayName("安全响应头：HSTS / CSP / X-Frame-Options / nosniff / Referrer-Policy 全部生效")
+    void securityHeadersArePresent() {
+        ResponseEntity<String> response = rest.getForEntity("/actuator/health", String.class);
+        HttpHeaders headers = response.getHeaders();
+        // HSTS 只在"安全请求"上发送；测试跑在 HTTP 上，因此允许缺失——
+        // 生产由 nginx 与 Spring Security（HTTPS 场景）双重下发，见 deploy/nginx.conf
+        String hsts = headers.getFirst("Strict-Transport-Security");
+        assertThat(hsts == null || hsts.contains("max-age=31536000")).isTrue();
+        assertThat(headers.getFirst("Content-Security-Policy")).as("headers=%s", headers)
+            .contains("default-src 'self'");
+        assertThat(headers.getFirst("X-Frame-Options")).isEqualTo("DENY");
+        assertThat(headers.getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(headers.getFirst("Referrer-Policy")).isNotBlank();
+        // 每个响应都带 trace_id，用户报障时能对上日志
+        assertThat(headers.getFirst("X-Trace-Id")).matches("[0-9a-f]{32}");
+    }
+
+    @Test
+    @Order(12)
+    @DisplayName("错误响应契约：401 只回 {code,message,trace_id}，不泄露堆栈/类名/SQL")
+    void errorEnvelopeDoesNotLeakInternals() {
+        ResponseEntity<String> response = rest.getForEntity("/api/v1/orders", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        String body = response.getBody();
+        assertThat(body).contains("\"code\":\"10002\"").contains("\"trace_id\"");
+        assertThat(body).doesNotContain("Exception", "java.", "org.springframework", "SELECT", "at io.github");
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------
