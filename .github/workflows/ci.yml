@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '17'
+  NODE_VERSION: '22'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. 服务端：编译 + 单测 + 覆盖率门禁 + 静态检查
+  # ---------------------------------------------------------------------------
+  server:
+    name: Server (Maven / Java 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Verify (compile + test + checkstyle + jacoco gates)
+        working-directory: server
+        run: mvn -B -ntp verify
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-reports
+          path: server/**/target/site/jacoco/
+          retention-days: 7
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: server/**/target/surefire-reports/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # 2. 前端：类型检查 + 构建 + 单测
+  # ---------------------------------------------------------------------------
+  web:
+    name: Web (pnpm / Vue3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check & build
+        working-directory: web
+        run: pnpm run build
+
+      - name: Unit tests
+        working-directory: web
+        run: pnpm run test
+
+  # ---------------------------------------------------------------------------
+  # 3. 安全：密钥泄漏扫描（零密钥入库是硬性验收项，企划书 22.3）
+  # ---------------------------------------------------------------------------
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks (full history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Repository regex scan
+        run: |
+          set -euo pipefail
+          if [ -x scripts/secret-scan.sh ]; then
+            bash scripts/secret-scan.sh
+          else
+            echo "scripts/secret-scan.sh 尚未就绪，跳过（gitleaks 已覆盖）"
+          fi
+
+      - name: Forbid plaintext key material
+        run: |
+          set -euo pipefail
+          # 私钥/证书/密钥文件绝不允许入库
+          found=$(git ls-files | grep -Ei '\.(pem|p12|pfx|key|jks|keystore)$' || true)
+          if [ -n "$found" ]; then
+            echo "::error::发现密钥类文件被提交：$found"
+            exit 1
+          fi
+          echo "OK: 无密钥类文件入库"
+
+  # ---------------------------------------------------------------------------
+  # 4. 依赖漏洞扫描（SCA，每日定时也跑）
+  # ---------------------------------------------------------------------------
+  dependency-scan:
+    name: Dependency scan (Trivy FS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: '1'
+
+  # ---------------------------------------------------------------------------
+  # 5. 依赖锁文件与构建卫生
+  # ---------------------------------------------------------------------------
+  hygiene:
+    name: Repo hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: No build outputs committed
+        run: |
+          set -euo pipefail
+          bad=$(git ls-files | grep -E '(^|/)(target|node_modules|dist)/' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::构建产物不应入库：$bad"
+            exit 1
+          fi
+          echo "OK"
+
+      - name: Forbid CRLF in shell scripts
+        run: |
+          set -euo pipefail
+          if grep -rlU $'\r' --include='*.sh' . ; then
+            echo "::error::Shell 脚本含 CRLF 换行"
+            exit 1
+          fi
+          echo "OK"
+
+      - name: Verify LICENSE / SECURITY policy present
+        run: |
+          set -euo pipefail
+          for f in LICENSE SECURITY.md README.md; do
+            test -f "$f" || { echo "::error::缺少 $f"; exit 1; }
+          done
+          echo "OK"
+
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs: [server, web, secret-scan, dependency-scan, hygiene]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any job failed
+        run: |
+          set -euo pipefail
+          echo "server=${{ needs.server.result }}"
+          echo "web=${{ needs.web.result }}"
+          echo "secret-scan=${{ needs.secret-scan.result }}"
+          echo "dependency-scan=${{ needs.dependency-scan.result }}"
+          echo "hygiene=${{ needs.hygiene.result }}"
+          if echo "${{ needs.server.result }} ${{ needs.web.result }} ${{ needs.secret-scan.result }} ${{ needs.dependency-scan.result }} ${{ needs.hygiene.result }}" | grep -qE 'failure|cancelled'; then
+            exit 1
+          fi

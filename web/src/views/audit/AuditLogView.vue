@@ -1,0 +1,334 @@
+<template>
+  <div class="page">
+    <PageHeader title="审计日志" description="哈希链式存储：每条记录的 prevHash 指向上一条的 hash，任何篡改都会断链。">
+      <template #actions>
+        <el-button v-permission="'audit:verify'" type="primary" :loading="verifying" @click="onVerify">
+          <AppIcon name="lock" :size="15" style="margin-right: 5px" />校验哈希链
+        </el-button>
+        <el-button :loading="loading" @click="reload">
+          <AppIcon name="refresh" :size="15" style="margin-right: 5px" />刷新
+        </el-button>
+      </template>
+    </PageHeader>
+
+    <!-- 哈希链状态 -->
+    <section class="card chain-card">
+      <div class="chain-card__head">
+        <div class="chain-card__title">哈希链状态</div>
+        <div class="chain-card__result">
+          <template v-if="verifyResult">
+            <el-tag :type="verifyResult.valid ? 'success' : 'danger'" effect="dark">
+              {{ verifyResult.valid ? '校验通过' : '校验失败' }}
+            </el-tag>
+            <span class="text-secondary">
+              已校验 {{ formatCount(verifyResult.checkedCount) }} 条{{
+                verifyResult.brokenIndex !== null ? ` · 断链位置第 ${verifyResult.brokenIndex + 1} 条` : ''
+              }}
+            </span>
+          </template>
+          <span v-else class="text-secondary">尚未校验，点击右上角「校验哈希链」</span>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="verifyResult && !verifyResult.valid"
+        :title="verifyResult.reason ?? '审计链校验未通过'"
+        type="error"
+        show-icon
+        :closable="false"
+        style="margin-bottom: 12px"
+      />
+
+      <div class="chain">
+        <template v-for="(log, index) in chainPreview" :key="log.id">
+          <div class="chain__node" :class="{ 'chain__node--broken': brokenNodeIds.has(log.id) }">
+            <div class="chain__hash mono">{{ log.hash.slice(0, 8) }}</div>
+            <div class="chain__meta">{{ log.actionLabel }}</div>
+            <div class="chain__time">{{ formatDateTimeShort(log.createdAt) }}</div>
+          </div>
+          <div v-if="index < chainPreview.length - 1" class="chain__link">
+            <AppIcon name="chevron-right" :size="14" />
+          </div>
+        </template>
+      </div>
+      <p class="chain__note text-secondary">
+        展示最近 {{ chainPreview.length }} 条记录的 hash 链（左新右旧）。顺序校验时每条 prevHash 必须等于上一条的 hash。
+      </p>
+    </section>
+
+    <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" />
+
+    <section class="card">
+      <el-form class="filter-bar" @submit.prevent="reload">
+        <el-form-item label="操作人 ID">
+          <el-input v-model="filters.actorId" placeholder="如 U0001" clearable style="width: 150px" />
+        </el-form-item>
+        <el-form-item label="动作">
+          <el-input v-model="filters.action" placeholder="如 REFUND_APPROVE" clearable style="width: 190px" />
+        </el-form-item>
+        <el-form-item label="资源类型">
+          <el-select v-model="filters.resourceType" placeholder="全部" clearable style="width: 160px">
+            <el-option v-for="type in resourceTypes" :key="type" :label="type" :value="type" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时间区间">
+          <el-date-picker
+            v-model="filters.dateRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始"
+            end-placeholder="结束"
+            style="width: 240px"
+          />
+        </el-form-item>
+        <el-form-item label=" ">
+          <el-button type="primary" @click="reload">查询</el-button>
+          <el-button @click="reset">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </section>
+
+    <section class="card card--flush">
+      <div class="list-toolbar">
+        <span>已加载 <strong>{{ count }}</strong> 条</span>
+        <span class="text-secondary">
+          {{ count > VIRTUAL_THRESHOLD ? '虚拟滚动已开启 · ' : '' }}{{ hasMore ? '滚动到底部加载更多' : '已加载全部' }}
+        </span>
+      </div>
+
+      <VirtualTable
+        :rows="rows"
+        :columns="columns"
+        :row-key="auditRowKey"
+        :height="520"
+        :loading="loading"
+        :threshold="VIRTUAL_THRESHOLD"
+        :row-height="46"
+        @reach-bottom="loadMore"
+      >
+        <template #cell-createdAt="{ row }">
+          <span class="text-secondary text-nowrap">{{ formatDateTime(row.createdAt) }}</span>
+        </template>
+        <template #cell-actor="{ row }">
+          <span>{{ row.actorName }}</span>
+          <el-tag size="small" effect="plain" type="info" style="margin-left: 4px">{{ row.actorType }}</el-tag>
+        </template>
+        <template #cell-action="{ row }">
+          <span>{{ row.actionLabel }}</span>
+          <code class="action-code">{{ row.action }}</code>
+        </template>
+        <template #cell-resource="{ row }">
+          <span class="mono">{{ row.resourceType }}</span>
+          <span class="text-secondary"> / {{ row.resourceId }}</span>
+        </template>
+        <template #cell-traceId="{ row }">
+          <el-tooltip :content="row.traceId" placement="top">
+            <span class="mono text-secondary">{{ row.traceId.slice(0, 10) }}…</span>
+          </el-tooltip>
+        </template>
+        <template #cell-hash="{ row }">
+          <el-tooltip :content="`hash: ${row.hash}\nprevHash: ${row.prevHash}`" placement="top">
+            <span class="mono chain-tag">{{ row.hash.slice(0, 10) }}</span>
+          </el-tooltip>
+        </template>
+      </VirtualTable>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import PageHeader from '@/components/PageHeader.vue'
+import AppIcon from '@/components/AppIcon.vue'
+import VirtualTable from '@/components/VirtualTable.vue'
+import { useCursorPagination } from '@/composables/useCursorPagination'
+import { listAuditLogs, verifyAuditChain } from '@/api/audit'
+import { ApiError } from '@/api/http'
+import type { AuditListQuery, AuditLogItem, AuditVerifyResult } from '@/api/types'
+import type { VirtualColumn } from '@/types/table'
+import { dateRangeToIso, daysAgoString, formatDateTime, formatDateTimeShort, todayString } from '@/utils/datetime'
+import { formatCount } from '@/utils/format'
+
+const VIRTUAL_THRESHOLD = 200
+
+const columns: VirtualColumn[] = [
+  { key: 'createdAt', title: '时间', width: 168 },
+  { key: 'actor', title: '操作人', width: 170 },
+  { key: 'action', title: '动作', minWidth: 220 },
+  { key: 'resource', title: '资源', minWidth: 210 },
+  { key: 'traceId', title: 'trace_id', width: 130, mono: true },
+  { key: 'hash', title: 'hash', width: 130, mono: true },
+]
+
+const filters = reactive({
+  actorId: '',
+  action: '',
+  resourceType: '',
+  dateRange: null as [string, string] | null,
+})
+
+const resourceTypes = ['ORDER', 'REFUND', 'MERCHANT', 'CERT', 'SESSION', 'ROLE', 'USER', 'RECONCILE_DIFF']
+
+function buildQuery(): AuditListQuery {
+  const range = dateRangeToIso(filters.dateRange)
+  return {
+    actorId: filters.actorId.trim(),
+    action: filters.action.trim(),
+    resourceType: filters.resourceType,
+    from: range.from,
+    to: range.to,
+  }
+}
+
+const { items: rows, loading, hasMore, count, errorMessage, loadFirstPage, loadMore } =
+  useCursorPagination<AuditLogItem>((cursor, limit) => listAuditLogs({ ...buildQuery(), cursor, limit }))
+
+function auditRowKey(row: AuditLogItem): string {
+  return row.id
+}
+
+function reload(): void {
+  void loadFirstPage()
+  verifyResult.value = null
+}
+
+function reset(): void {
+  filters.actorId = ''
+  filters.action = ''
+  filters.resourceType = ''
+  filters.dateRange = null
+  reload()
+}
+
+/* ---- 校验 ---- */
+const verifying = ref(false)
+const verifyResult = ref<AuditVerifyResult | null>(null)
+
+const chainPreview = computed(() => rows.value.slice(0, 8))
+
+const brokenNodeIds = computed(() => {
+  const result = verifyResult.value
+  if (!result || result.valid || result.brokenIndex === null) return new Set<string>()
+  const ids = new Set<string>()
+  const inRange = rows.value[result.brokenIndex]
+  if (inRange) ids.add(inRange.id)
+  return ids
+})
+
+async function onVerify(): Promise<void> {
+  verifying.value = true
+  try {
+    const from = filters.dateRange ? filters.dateRange[0] : daysAgoString(30)
+    const to = filters.dateRange ? filters.dateRange[1] : todayString()
+    verifyResult.value = await verifyAuditChain(from, to)
+    if (verifyResult.value.valid) {
+      ElMessage.success(`哈希链校验通过，共 ${verifyResult.value.checkedCount} 条`)
+    } else {
+      ElMessage.error(verifyResult.value.reason ?? '哈希链校验未通过')
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '校验失败')
+  } finally {
+    verifying.value = false
+  }
+}
+
+onMounted(loadFirstPage)
+</script>
+
+<style scoped>
+.chain-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.chain-card__title {
+  font-weight: 600;
+}
+
+.chain-card__result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.chain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 8px;
+}
+
+.chain__node {
+  min-width: 106px;
+  border: 1px solid var(--wxmc-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  flex: none;
+}
+
+.chain__node--broken {
+  border-color: var(--wxmc-danger);
+  background: #fff5f5;
+}
+
+.chain__hash {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-color-primary);
+}
+
+.chain__meta {
+  font-size: 12px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain__time {
+  font-size: 11px;
+  color: var(--wxmc-text-secondary);
+}
+
+.chain__link {
+  color: #cbd5e1;
+  flex: none;
+}
+
+.chain__note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--wxmc-border);
+  font-size: 13px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.action-code {
+  margin-left: 6px;
+  font-family: var(--wxmc-mono);
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.chain-tag {
+  color: #64748b;
+}
+</style>

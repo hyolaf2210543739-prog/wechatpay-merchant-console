@@ -1,0 +1,233 @@
+/* ==========================================================================
+   微信支付多商户管理后台 · 全局样式
+   中后台风格：左侧深色侧边栏 + 顶部面包屑 + 内容白卡
+   ========================================================================== */
+
+:root {
+  /* ---- 品牌色（微调 Element Plus 主题变量） ---- */
+  --el-color-primary: #07c160;
+  --el-color-primary-light-3: #3ecd82;
+  --el-color-primary-light-5: #6ad99c;
+  --el-color-primary-light-7: #a3e8c2;
+  --el-color-primary-light-8: #c1efd5;
+  --el-color-primary-light-9: #e8f9f0;
+  --el-color-primary-dark-2: #06a851;
+
+  --el-border-radius-base: 6px;
+  --el-border-radius-small: 4px;
+
+  /* ---- 布局 ---- */
+  --wxmc-sidebar-width: 220px;
+  --wxmc-sidebar-collapsed-width: 64px;
+  --wxmc-header-height: 56px;
+  --wxmc-sidebar-bg: #1b2431;
+  --wxmc-sidebar-bg-deep: #151d27;
+  --wxmc-sidebar-text: #c3ccd8;
+  --wxmc-sidebar-text-active: #ffffff;
+  --wxmc-bg: #f4f6fa;
+  --wxmc-card-bg: #ffffff;
+  --wxmc-border: #e6eaf0;
+  --wxmc-text: #1f2733;
+  --wxmc-text-secondary: #64748b;
+  --wxmc-danger: #e34d59;
+  --wxmc-warning: #e37318;
+  --wxmc-success: #07c160;
+
+  /* ---- 等宽数字：金额右对齐不跳动 ---- */
+  --wxmc-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
+    'Liberation Mono', 'PingFang SC', monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  color: var(--wxmc-text);
+  background: var(--wxmc-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+
+/* ---- 通用排版工具 ---- */
+.mono,
+.tabular {
+  font-family: var(--wxmc-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-secondary {
+  color: var(--wxmc-text-secondary);
+}
+
+.text-danger {
+  color: var(--wxmc-danger);
+}
+
+.text-success {
+  color: var(--wxmc-success);
+}
+
+.text-warning {
+  color: var(--wxmc-warning);
+}
+
+.text-nowrap {
+  white-space: nowrap;
+}
+
+.text-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 白卡 ---- */
+.card {
+  background: var(--wxmc-card-bg);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+  padding: 18px 20px;
+}
+
+.card + .card {
+  margin-top: 16px;
+}
+
+.card--flush {
+  padding: 0;
+}
+
+.card__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 14px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wxmc-text);
+}
+
+.card__title small {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--wxmc-text-secondary);
+}
+
+/* ---- 页面容器 ---- */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+}
+
+.filter-bar .el-form-item {
+  margin: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.toolbar__right {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* ---- Element Plus 细节微调 ---- */
+.el-table {
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-header-text-color: #4b5563;
+  --el-table-border-color: #eef1f5;
+  --el-table-row-hover-bg-color: #f5fbf7;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 600;
+}
+
+.el-table .cell {
+  line-height: 22px;
+}
+
+/* 表格里的金额列：右对齐 + 等宽 */
+.el-table .num-cell .cell {
+  text-align: right;
+  font-family: var(--wxmc-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.el-descriptions__label {
+  color: var(--wxmc-text-secondary) !important;
+  font-weight: 500 !important;
+}
+
+.el-tag {
+  border-radius: 4px;
+}
+
+.el-card {
+  border-radius: 10px;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c9d1dc;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #aab4c3;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 无权限按钮（v-permission.disable） */
+.permission-disabled {
+  cursor: not-allowed !important;
+}
+
+/* 页面切换动效 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}

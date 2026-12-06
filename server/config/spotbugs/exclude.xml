@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SpotBugs 排除清单（mvn -Pdeep-audit verify 使用）。
+  只排除确实属于框架样板或被误判的模式，每一处都要写清理由。
+-->
+<FindBugsFilter>
+  <!--
+    EI_EXPOSE_REP / EI_EXPOSE_REP2：Spring 单例 Bean 之间互相注入可变协作者是框架约定，
+    不是对外暴露内部状态，且这些类本身不是值对象。
+  -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+    <Class name="~io\.github\.wxmc\.(adapter|application|bootstrap).*"/>
+  </Match>
+
+  <!--
+    CT_CONSTRUCTOR_THROW：部分值对象为了守住不变式必须在构造器里抛异常，
+    这是刻意设计（fail-fast），不是 finalizer 攻击面。
+  -->
+  <Match>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+    <Class name="~io\.github\.wxmc\.domain.*"/>
+  </Match>
+</FindBugsFilter>

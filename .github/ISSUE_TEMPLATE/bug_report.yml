@@ -1,0 +1,43 @@
+name: Bug 报告
+description: 报告一个可复现的问题（资金相关请勿在此公开细节）
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ 涉及密钥泄漏、资金损失或可被利用的安全问题，**不要**在这里提交，请按 SECURITY.md 私密上报。
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 部署方式
+      placeholder: v0.1.0 / docker compose on Ubuntu 22.04, 4C8G
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 以 FINANCE 角色登录
+        2. 进入「对账」→ 选择 2026-12-05 批次
+        3. 点击「补录订单」
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果（含 trace_id）
+      description: 响应体里的 `trace_id` 能让我们在日志里精确定位到这一次请求
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（请务必脱敏：不要贴密钥、完整手机号、完整报文）
+      render: shell

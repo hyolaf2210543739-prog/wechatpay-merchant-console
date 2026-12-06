@@ -1,0 +1,44 @@
+# =============================================================================
+# dev profile：无需 MySQL / Redis 即可启动的演示档
+#
+#   export WXMC_ADMIN_INITIAL_PASSWORD='Demo#Passw0rd!'
+#   export WXMC_JWT_SECRET="$(openssl rand -base64 48)"
+#   export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
+#   mvn -pl pay-bootstrap spring-boot:run -Dspring-boot.run.profiles=dev
+#
+# 语义：仅用于本地体验与自动化冒烟测试，禁止用于生产（内存存储不持久、无限流共享）。
+# =============================================================================
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:wxmc;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;DEFAULT_NULL_ORDERING=HIGH
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+    hikari:
+      maximum-pool-size: 8
+  flyway:
+    # H2 无法执行 MySQL 方言 DDL：dev 档改用等价 schema（由 persistence 模块维护）
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/test/h2-schema.sql
+      data-locations: classpath:db/test/h2-demo-data.sql
+      continue-on-error: false
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+wxmc:
+  redis:
+    enabled: false
+  jobs:
+    enabled: false
+  bootstrap:
+    allow-insecure-start: false
+
+logging:
+  level:
+    io.github.wxmc: DEBUG

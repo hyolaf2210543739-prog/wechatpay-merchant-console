@@ -1,0 +1,45 @@
+name: Nightly audit
+
+on:
+  schedule:
+    - cron: '0 18 * * *'   # 每天 02:00 Asia/Shanghai
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  deep-audit:
+    name: Deep audit (SpotBugs + coverage gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: mvn -Pdeep-audit verify
+        working-directory: server
+        run: mvn -B -ntp -Pdeep-audit verify
+
+  dependency-freshness:
+    name: Dependency vulnerabilities (full)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy (all severities)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: false
+          format: sarif
+          output: trivy-results.sarif
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif

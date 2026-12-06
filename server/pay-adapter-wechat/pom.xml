@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.github.wxmc</groupId>
+    <artifactId>wxmc-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>pay-adapter-wechat</artifactId>
+  <name>WXMC :: Adapter WeChat Pay</name>
+  <description>微信支付 APIv3 渠道适配：签名、验签、证书轮换、回调解密、账单解析</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.github.wxmc</groupId>
+      <artifactId>pay-application</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.github.wechatpay-apiv3</groupId>
+      <artifactId>wechatpay-java</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-context</artifactId>
+    </dependency>
+    <!-- 日志：禁止 System.out（checkstyle 硬规则），统一走 slf4j 门面 -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <!--
+      仅测试期使用：用 BouncyCastle 的 ASN.1 工具在运行期生成自签 RSA 证书，
+      这样仓库里不需要、也不允许出现任何真实密钥/证书文件（企划书 11.3）。
+    -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

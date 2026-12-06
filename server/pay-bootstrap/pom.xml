@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.github.wxmc</groupId>
+    <artifactId>wxmc-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>pay-bootstrap</artifactId>
+  <name>WXMC :: Bootstrap</name>
+  <description>可执行应用装配：配置、定时任务、健康检查、指标、优雅停机</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>io.github.wxmc</groupId>
+      <artifactId>pay-adapter-persistence</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.wxmc</groupId>
+      <artifactId>pay-adapter-wechat</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.github.wxmc</groupId>
+      <artifactId>pay-adapter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>wxmc-server</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>io.github.wxmc.bootstrap.WxmcApplication</mainClass>
+          <layers>
+            <enabled>true</enabled>
+          </layers>
+        </configuration>
+        <executions>
+          <execution>
+            <goals><goal>repackage</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

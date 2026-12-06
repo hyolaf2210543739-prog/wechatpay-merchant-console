@@ -1,0 +1,155 @@
+# =============================================================================
+# 微信支付多商户管理后台 · 服务端默认配置
+#
+# 原则：
+#   1. 所有密钥/口令只来自环境变量，本文件不出现任何真实凭据；
+#   2. 启动即校验必需项，缺失时快速失败并给出可操作的中文提示；
+#   3. 面向私有部署：默认值以"一台 4C8G 单机可跑"为目标（企划书 5.1）。
+# =============================================================================
+
+server:
+  port: ${WXMC_SERVER_PORT:8080}
+  shutdown: graceful
+  max-http-request-header-size: 32KB
+  tomcat:
+    max-swallow-size: 2MB
+    connection-timeout: 5s
+    threads:
+      max: ${WXMC_TOMCAT_MAX_THREADS:200}
+  compression:
+    enabled: true
+    mime-types: application/json,text/html,text/css,application/javascript,text/csv
+    min-response-size: 1024
+  error:
+    include-stacktrace: never
+    include-message: never
+    whitelabel:
+      enabled: false
+
+spring:
+  application:
+    name: wxmc-server
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  main:
+    banner-mode: off
+  datasource:
+    url: ${WXMC_DB_URL:jdbc:mysql://localhost:3306/wxmc?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${WXMC_DB_USER:wxmc}
+    password: ${WXMC_DB_PASSWORD:}
+    hikari:
+      pool-name: wxmc-pool
+      # 连接池 = CPU×2+磁盘数（企划书 12.5），中型档 20~30
+      maximum-pool-size: ${WXMC_DB_POOL_SIZE:24}
+      minimum-idle: 4
+      connection-timeout: 3000
+      validation-timeout: 2000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      leak-detection-threshold: 20000
+  flyway:
+    enabled: ${WXMC_FLYWAY_ENABLED:true}
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+    clean-disabled: true
+  data:
+    redis:
+      host: ${WXMC_REDIS_HOST:localhost}
+      port: ${WXMC_REDIS_PORT:6379}
+      password: ${WXMC_REDIS_PASSWORD:}
+      timeout: 1s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 0
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+      fail-on-empty-beans: false
+    deserialization:
+      fail-on-unknown-properties: false
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 4MB
+  mvc:
+    throw-exception-if-no-handler-found: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: wxmc-server
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 50ms,200ms,800ms,3s
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+wxmc:
+  version: ${WXMC_VERSION:0.1.0}
+  security:
+    # 必填：openssl rand -base64 48
+    jwt-secret: ${WXMC_JWT_SECRET:}
+    access-token-ttl: 15m
+    mfa-challenge-ttl: 5m
+    allowed-origins: ${WXMC_ALLOWED_ORIGINS:}
+    ip-rate-limit-per-second: 100
+    ip-rate-limit-burst: 200
+  crypto:
+    # 必填：信封加密的 KEK（Base64 的 32 字节密钥），可用多版本共存做轮换
+    kek-id: ${WXMC_KEK_ID:v1}
+    kek-base64: ${WXMC_KEK_BASE64:}
+    previous-kek-id: ${WXMC_PREVIOUS_KEK_ID:}
+    previous-kek-base64: ${WXMC_PREVIOUS_KEK_BASE64:}
+  wechat:
+    api-base-url: ${WXMC_WECHAT_API_BASE:https://api.mch.weixin.qq.com}
+    notify-url-template: ${WXMC_NOTIFY_URL_TEMPLATE:https://notify.example.com/notify/wechat/{merchantId}}
+    platform-cert-refresh-cron: ${WXMC_PLATFORM_CERT_CRON:0 0 4 * * *}
+  storage:
+    bill-dir: ${WXMC_BILL_DIR:./data/bills}
+  redis:
+    enabled: ${WXMC_REDIS_ENABLED:true}
+  jobs:
+    enabled: ${WXMC_JOBS_ENABLED:true}
+    reconcile-cron: ${WXMC_RECONCILE_CRON:0 0 2 * * *}
+    report-cron: ${WXMC_REPORT_CRON:0 30 7 * * *}
+    audit-chain-cron: ${WXMC_AUDIT_CHAIN_CRON:0 0 3 * * *}
+    certificate-cron: ${WXMC_CERT_RETIRE_CRON:0 15 * * * *}
+  bootstrap:
+    admin-username: ${WXMC_ADMIN_USERNAME:admin}
+    admin-initial-password: ${WXMC_ADMIN_INITIAL_PASSWORD:}
+    allow-insecure-start: ${WXMC_BOOTSTRAP_ALLOW_INSECURE_START:false}
+
+logging:
+  level:
+    root: INFO
+    io.github.wxmc: ${WXMC_LOG_LEVEL:INFO}
+    org.springframework.jdbc.core: WARN
+    com.zaxxer.hikari: WARN
+  pattern:
+    # trace_id 全链路贯穿（企划书 15.1）
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{trace_id:-}] %logger{36} - %msg%n"
+  file:
+    name: ${WXMC_LOG_FILE:./logs/wxmc.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 200MB
+      max-history: 30
+      total-size-cap: 5GB

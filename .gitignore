@@ -1,0 +1,57 @@
+# ---- Java / Maven ----
+target/
+!**/src/main/**/target/
+!**/src/test/**/target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# ---- Node / frontend ----
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+pnpm-debug.log*
+npm-debug.log*
+coverage/
+playwright-report/
+test-results/
+
+# ---- Secrets & keys (NEVER commit) ----
+*.pem
+*.p12
+*.pfx
+*.key
+*.jks
+*.keystore
+*.cer
+!docs/examples/**/*.pem.txt
+.env
+.env.*
+!.env.example
+secrets/
+deploy/certs/*.pem
+
+# ---- Local runtime data (bills, dumps, backups) ----
+/data/
+*.sql.gz
+*.dump
+local.env
+
+# ---- IDE / OS ----
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+.history/
+
+# ---- Logs / temp ----
+logs/
+*.log
+tmp/
+.cache/
