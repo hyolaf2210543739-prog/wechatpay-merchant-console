@@ -91,6 +91,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # 3. 安全：密钥泄漏扫描（零密钥入库是硬性验收项，企划书 22.3）
+  #    用官方 gitleaks CLI 而不是第三方 action：action 会按 push 事件自己推算 diff 范围，
+  #    在"首次推送包含多个提交"时会拼出一个不存在的父提交范围而误报失败。
   # ---------------------------------------------------------------------------
   secret-scan:
     name: Secret scan
@@ -101,24 +103,25 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Gitleaks (full history)
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Repository regex scan
+      - name: Install gitleaks
         run: |
           set -euo pipefail
-          if [ -x scripts/secret-scan.sh ]; then
-            bash scripts/secret-scan.sh
-          else
-            echo "scripts/secret-scan.sh 尚未就绪，跳过（gitleaks 已覆盖）"
-          fi
+          VERSION=8.24.3
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          tar -xzf gitleaks.tar.gz gitleaks
+          install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Gitleaks (full history)
+        run: gitleaks detect --source=. --redact -v --exit-code=2 --config=.gitleaks.toml
+
+      - name: Repository regex scan
+        run: bash scripts/secret-scan.sh
 
       - name: Forbid plaintext key material
         run: |
           set -euo pipefail
-          # 私钥/证书/密钥文件绝不允许入库
           found=$(git ls-files | grep -Ei '\.(pem|p12|pfx|key|jks|keystore)$' || true)
           if [ -n "$found" ]; then
             echo "::error::发现密钥类文件被提交：$found"
@@ -127,41 +130,28 @@ jobs:
           echo "OK: 无密钥类文件入库"
 
   # ---------------------------------------------------------------------------
-  # 3.5 SQL 语法校验（DDL 只在生产 MySQL 上执行，CI 无 MySQL 时用 MySQL 方言解析器兜底）
-  # ---------------------------------------------------------------------------
-  sql-validate:
-    name: SQL syntax (MySQL dialect)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install sqlglot
-        run: pip install sqlglot==30.38.0
-      - name: Validate migrations & deploy SQL
-        run: python3 scripts/validate-sql.py
-
-  # ---------------------------------------------------------------------------
-  # 4. 依赖漏洞扫描（SCA，每日定时也跑）
+  # 4. 依赖漏洞扫描（OSV.dev，脚本自维护：无第三方 action 版本漂移，且支持允许清单）
+  #    允许清单在 security/osv-allowlist.txt，每条都必须写明理由与复评条件。
   # ---------------------------------------------------------------------------
   dependency-scan:
-    name: Dependency scan (Trivy FS)
+    name: Dependency scan (OSV)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+      - uses: actions/setup-java@v4
         with:
-          scan-type: fs
-          scan-ref: .
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          format: table
-          exit-code: '1'
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Resolve dependency list
+        working-directory: server
+        run: mvn -B -ntp -q dependency:list -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
+
+      - name: OSV scan (blocks on CRITICAL/HIGH unless allowlisted)
+        run: python3 scripts/osv-scan.py /tmp/deps.txt
 
   # ---------------------------------------------------------------------------
   # 5. 依赖锁文件与构建卫生

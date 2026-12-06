@@ -1,0 +1,10 @@
+# OSV 允许清单（每一条都必须写明"为什么可以接受"与"复评条件"）
+# 格式：<漏洞 ID>  # 理由
+# 用途：scripts/osv-scan.py 读到这里的 ID 时不再阻断 CI，但仍会打印（可见、不被遗忘）。
+#
+# 复评条件见 docs/security.md §11.5。
+
+# Spring Framework 6.2.19：SSE 片段渲染时的数据错乱（本项目不使用 WebFlux / SSE 片段渲染）
+GHSA-j9f9-w8pj-32f8  # 修复版本仅存在于 Spring 7.0.9+（Boot 4）；受影响的 SSE 渲染路径本项目不引入
+# Spring Framework 6.2.19：XsltView 路径限制缺陷（本项目不配置任何 XSLT 视图）
+GHSA-pc63-qcmh-9cmg  # 同上；项目中无 XsltView 配置

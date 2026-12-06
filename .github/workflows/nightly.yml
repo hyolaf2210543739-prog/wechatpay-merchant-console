@@ -26,20 +26,22 @@ jobs:
         run: mvn -B -ntp -Pdeep-audit verify
 
   dependency-freshness:
-    name: Dependency vulnerabilities (full)
+    name: Dependency vulnerabilities (OSV, all severities)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Trivy (all severities)
-        uses: aquasecurity/trivy-action@0.28.0
+      - uses: actions/setup-java@v4
         with:
-          scan-type: fs
-          scan-ref: .
-          severity: CRITICAL,HIGH,MEDIUM
-          ignore-unfixed: false
-          format: sarif
-          output: trivy-results.sarif
-      - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: trivy-results.sarif
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Resolve dependency list
+        working-directory: server
+        run: mvn -B -ntp -q dependency:list -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
+
+      # 夜间只报告不阻断（周末集中升级）；阻断规则在 CI 的 dependency-scan 里
+      - name: OSV full report
+        continue-on-error: true
+        run: python3 scripts/osv-scan.py /tmp/deps.txt

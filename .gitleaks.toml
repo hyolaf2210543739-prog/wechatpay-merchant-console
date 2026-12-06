@@ -1,0 +1,18 @@
+# gitleaks 配置：在默认规则集之上，只对"明确是测试夹具/示例"的路径做允许。
+# 原则：允许必须落到路径或具体模式，绝不全局关闭某条规则。
+title = "wechatpay-merchant-console gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "wxmc-test-fixture-private-key"
+description = "测试用的假私钥（不是可用密钥）"
+regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----[^"]{0,80}-----END'''
+[allowlist]
+description = "仅允许测试与文档示例中的假密钥"
+paths = [
+  '''server/.*/src/test/.*''',
+  '''web/tests/.*''',
+  '''docs/.*''',
+]
