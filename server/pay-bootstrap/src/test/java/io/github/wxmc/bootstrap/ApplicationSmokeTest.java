@@ -197,6 +197,95 @@ class ApplicationSmokeTest {
         assertThat(response.getBody()).contains("\"valid\":true");
     }
 
+    @Test
+    @Order(8)
+    @DisplayName("越权矩阵：数据范围只含商户 A 的运营账号，看不到商户 B 的数据（横向越权 100% 拦截）")
+    void dataScopeIsEnforcedEndToEnd() throws Exception {
+        String adminToken = authenticatedToken();
+
+        // ⓪ 先由管理员建出"商户 B"，否则 404（不存在）会掩盖 403（无权）
+        HttpHeaders adminJson = jsonHeaders(adminToken);
+        adminJson.add("Idempotency-Key", "smoke-merchant-b");
+        ResponseEntity<String> merchantB = rest.exchange("/api/v1/merchants", HttpMethod.POST,
+            new HttpEntity<>(Map.of("merchantNo", "1900000002", "merchantName", "冒烟商户B",
+                "merchantType", "NORMAL", "feeRateBp", 60), adminJson), String.class);
+        assertThat(merchantB.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long merchantBId = data(merchantB.getBody()).get("id").asLong();
+        ResponseEntity<String> readBack = rest.exchange("/api/v1/merchants/" + merchantBId, HttpMethod.GET,
+            new HttpEntity<>(headers(adminToken)), String.class);
+        assertThat(readBack.getStatusCode()).as("商户B回读(%s): %s", merchantBId, readBack.getBody())
+            .isEqualTo(HttpStatus.OK);
+
+        // ① 建一个"仅商户 1"的角色
+        Map<String, Object> role = Map.of(
+            "code", "SCOPED_OPERATOR",
+            "name", "单商户运营",
+            "description", "只能看商户 1",
+            "permissions", java.util.List.of("order:read", "merchant:read"),
+            "dataScopeType", "MERCHANT",
+            "merchantIds", java.util.List.of(1));
+        ResponseEntity<String> roleResponse = rest.exchange("/api/v1/roles", HttpMethod.POST,
+            new HttpEntity<>(role, jsonHeaders(adminToken)), String.class);
+        assertThat(roleResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // ② 建一个该角色的账号
+        Map<String, Object> user = Map.of(
+            "username", "scoped_op",
+            "displayName", "单商户运营",
+            "password", "Scoped#Passw0rd1",
+            "roleCodes", java.util.List.of("SCOPED_OPERATOR"));
+        ResponseEntity<String> userResponse = rest.exchange("/api/v1/users", HttpMethod.POST,
+            new HttpEntity<>(user, jsonHeaders(adminToken)), String.class);
+        assertThat(userResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // ③ 运营角色不强制 MFA，直接用密码登录
+        JsonNode login = login("scoped_op", "Scoped#Passw0rd1");
+        assertThat(login.get("requiresMfa").asBoolean()).isFalse();
+        String operatorToken = login.get("accessToken").asText();
+
+        // ④ 商户 2 不存在于它的数据范围 → 详情接口必须 403（而不是 404，避免侧信道）
+        HttpHeaders headers = headers(operatorToken);
+        ResponseEntity<String> forbidden = rest.exchange("/api/v1/merchants/" + merchantBId, HttpMethod.GET,
+            new HttpEntity<>(headers), String.class);
+        assertThat(forbidden.getStatusCode()).as("商户B详情响应体: %s", forbidden.getBody())
+            .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(forbidden.getBody()).contains("70002");
+
+        // ⑤ 列表接口即使显式传 merchantId=2，也必须被服务端范围裁剪成空
+        ResponseEntity<String> list = rest.exchange("/api/v1/orders?merchantId=" + merchantBId, HttpMethod.GET,
+            new HttpEntity<>(headers), String.class);
+        assertThat(list.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(list.getBody()).contains("\"items\":[]");
+
+        // ⑥ 它也没有用户管理权限 → 403（纵向越权）
+        ResponseEntity<String> noUserManage = rest.exchange("/api/v1/users", HttpMethod.GET,
+            new HttpEntity<>(headers), String.class);
+        assertThat(noUserManage.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    @Order(9)
+    @DisplayName("账号停用后登录被拒：不给出'密码对不对'之外的额外信息")
+    void disabledUserCannotLogin() throws Exception {
+        String adminToken = authenticatedToken();
+        ResponseEntity<String> created = rest.exchange("/api/v1/users", HttpMethod.POST,
+            new HttpEntity<>(Map.of("username", "to_disable", "displayName", "待停用",
+                "password", "Disable#Passw0rd1", "roleCodes", java.util.List.of("OPERATOR")),
+                jsonHeaders(adminToken)), String.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long userId = data(created.getBody()).get("id").asLong();
+
+        ResponseEntity<String> disabled = rest.exchange("/api/v1/users/" + userId + "/disable", HttpMethod.POST,
+            new HttpEntity<>(Map.of("reason", "冒烟测试停用"), jsonHeaders(adminToken)), String.class);
+        assertThat(disabled.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> loginAttempt = rest.exchange("/api/v1/auth/login", HttpMethod.POST,
+            new HttpEntity<>(Map.of("username", "to_disable", "password", "Disable#Passw0rd1"),
+                jsonHeaders(null)), String.class);
+        assertThat(loginAttempt.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(loginAttempt.getBody()).contains("10003");
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------

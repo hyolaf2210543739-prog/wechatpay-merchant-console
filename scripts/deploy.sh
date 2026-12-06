@@ -148,8 +148,24 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'wxmc-web'; then
 fi
 
 port_busy() {
-    # 用 bash 的 /dev/tcp 做连接测试，不依赖 lsof/ss（macOS 与精简 Linux 上都未必有）
-    if (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then
+    local port="$1"
+    # 优先"查监听"而不是"去连接"：
+    #   连接测试(/dev/tcp)在防火墙 DROP 而非 REJECT 时会一直等到 TCP 超时（几十秒），
+    #   部署脚本卡在这里且没有任何输出，非常难排查。
+    if command -v ss >/dev/null 2>&1; then
+        ss -Hltn "sport = :${port}" 2>/dev/null | grep -q . && return 0
+        return 1
+    fi
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+        return 1
+    fi
+    if command -v nc >/dev/null 2>&1; then
+        nc -z -w 2 127.0.0.1 "${port}" >/dev/null 2>&1 && return 0
+        return 1
+    fi
+    # 最后兜底：bash 内建 /dev/tcp（极简系统上 ss/lsof/nc 都没有时）
+    if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
         exec 3>&- 2>/dev/null || true
         return 0
     fi
@@ -462,7 +478,7 @@ ${C_WARN}下一步（按顺序做，30 分钟内能跑通首笔测试支付）${
   3. 到微信支付商户平台把回调地址配成上面的回调网关地址（注意用**回调域名**，不是后台域名）
   4. 「系统 → 健康」看一眼：数据库/Redis 依赖 UP、审计链 valid、证书 30 天无到期
   5. 配好每日备份（企划书 14.2）：
-       0 3 * * * cd ${ROOT} && bash scripts/backup.sh >> var/backup.log 2>&1
+       0 3 * * * cd ${ROOT} && mkdir -p logs && bash scripts/backup.sh >> logs/backup.log 2>&1
      备份口令 WXMC_BACKUP_KEY 必须离线另存 —— 丢了等于备份全废
   6. 每季度做一次恢复演练：bash scripts/restore.sh --drill
 

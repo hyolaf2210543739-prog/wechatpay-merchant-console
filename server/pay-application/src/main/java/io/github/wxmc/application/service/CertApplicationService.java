@@ -79,7 +79,9 @@ public class CertApplicationService {
                 .createdAt(now)
                 .status(MerchantCert.CertStatus.ACTIVE)
                 .build();
-            certs.insert(cert);
+            long certId = certs.insert(cert);
+            cert = certs.findById(certId)
+                .orElseThrow(() -> new DomainException(ErrorCodes.CERT_EXPIRED, "证书写入后回读失败"));
             Map<String, Object> after = new LinkedHashMap<>();
             after.put("serialNo", serialNo);
             after.put("notBefore", notBefore.toString());

@@ -16,7 +16,7 @@
 | **R**epudiation 抵赖 | 员工否认发起过退款、否认改过费率 | 不可静默改写的审计（`INSERT`-only + 哈希链 + 每日校验）+ 退款发起/复核双权限点 + before/after | `AuditService`、`audit_log`、`refund:create` vs `refund:approve` |
 | **I**nformation 泄露 | 手机号/openid 外泄、密钥被 dump、导出失控 | 字段级 AES-GCM（`payer_open_id_cipher`、`contact_phone_cipher`）+ 展示脱敏 + 导出需 `data:export` 权限 + 日志不含敏感字段 | `EnvelopeCipher`、`OrderView.maskOpenId`、`ReportController.export` |
 | **D**oS 拒绝服务 | 回调风暴、撞库、超大报文 | IP 令牌桶（三层阈值）+ 请求体 256KB/回调 64KB 上限 + 回调立即 200 + 有界批处理任务 | `RateLimitFilter`、`RequestSizeLimitFilter`、`TokenBucketRateLimiter` |
-| **E**levation 提权 | 门店店长看到全公司数据、篡改 URL 里的 `merchantId` | 数据范围由**服务端会话**推导（JWT `ds` 声明），前端传的 `merchantId` 只作缩窄；详情接口做对象级鉴权；越权统一 `70002` 不泄露归属 | `DataScope`、`PermissionInterceptor`、`WxmcPrincipal` |
+| **E**levation 提权 | 门店店长看到全公司数据、篡改 URL 里的 `merchantId`、未绑 MFA 的管理员越权操作 | 数据范围由**服务端会话**推导（JWT `ds` 声明），前端传的 `merchantId` 只作缩窄；详情接口做对象级鉴权；越权统一 `70002` 不泄露归属；未绑 MFA 的强制角色被闸门挡在业务接口之外 | `DataScope`、`PermissionInterceptor`、`WxmcPrincipal`、`MfaGateFilter` |
 
 ---
 
@@ -27,7 +27,7 @@
 | 口令存储 | Argon2id（64MiB / 3 轮 / 并行 4），历史 bcrypt(12) 兼容校验 | `PasswordHashers` | ✅ |
 | 口令策略 | 长度 ≥12（上限 128 防 Argon2 DoS）、≥3 类字符、禁含用户名、禁弱口令表、禁重复/连续序列；**不做 90 天强制轮换**（NIST SP 800-63B） | `PasswordPolicy` | ✅ |
 | 登录锁定 | 同账号 5 次失败锁 15 分钟；同 IP 20 次/小时 | `AuthApplicationService` + `LoginAttemptStore` | ✅ `RedisLoginAttemptStore` / `InMemoryLoginAttemptStore` |
-| 二次验证 | 管理员/财务强制 TOTP（RFC 6238） | `Rfc6238TotpVerifier`、`beginMfaBinding`/`confirmMfaBinding` | ⚠️ 绑定/校验已实现；**强制闸门 `MfaGateFilter` 未注册到过滤器链**（见第 10 节） |
+| 二次验证 | 管理员/财务强制 TOTP（RFC 6238） | `Rfc6238TotpVerifier` + **`MfaGateFilter`（已注册进 Security 链，位于 `JwtAuthenticationFilter` 之后）** | ✅ 未绑定 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问 `/api/v1/auth/**`，其它业务接口返回 403 + `10008`；冒烟测试 `ApplicationSmokeTest.adminWithoutMfaIsGated` 守护 |
 | 会话 | 访问令牌 15 分钟；刷新令牌 7 天，一次性使用 + 轮换，复用即撤销全家族 | `AuthApplicationService.refresh` + `JdbcSessionRepository` | ✅ |
 | 并发会话 | 同账号最多 3 个，超出踢最早 | `enforceConcurrentSessionLimit` | ✅ |
 | 首次登录改密 | 首启创建的管理员 `must_change_password=1` | `AdminBootstrapRunner`、`/auth/me` 返回 `mustChangePassword` | ✅ |
@@ -94,10 +94,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 # 4. 待所有历史密文重新加密（或自然过期）后，才能移除 WXMC_KEK_ID_1
 ```
 
-> ⚠️ **配置名不一致的坑**：`CryptoConfiguration` 从 `Environment` 读的是
-> `WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本号>`（并会探测 1~16 版），
-> 而 `application.yml` 里还留着 `wxmc.crypto.kek-id` / `kek-base64` / `previous-kek-*` 三个**没人读的键**。
-> 设置后者不会有任何效果。部署时请按前者设置（见 [部署手册](deployment.md#3-环境变量全表)）。
+> **KEK 刻意不走 Spring 配置**：`EnvelopeCipher` 直接读环境变量
+> `WXMC_KEK_BASE64`（必填）、`WXMC_KEK_VERSION`、`WXMC_KEK_ID_<版本号>`（探测 1~16 版），
+> `application.yml` 里已不再保留任何 `wxmc.crypto.*` 键——主密钥只有一条进入路径，减少它出现在配置文件/日志里的机会。
+> 变量清单见 [部署手册](deployment.md#3-环境变量全表)。
 
 ### 3.3 商户证书轮换（新旧并存 24 小时）
 
@@ -130,10 +130,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 
 > **实现方式（诚实说明）**：平台证书是**进程内存缓存**（`PlatformCertManager`），
 > `platform_cert` 表已建但**未被读写**——刻意的取舍：不做持久化，避免出现"库里的证书与实际用于验签的证书不一致"
-> 这种最难排查的状态。`PlatformCertPort` 已由 `WechatConfiguration` 提供（数据源=内存缓存），
-> 所以 `GET /api/v1/platform-certs`（只读视图）与 `POST /api/v1/platform-certs/refresh`（手动强刷）可用。
-> 代价：重启后缓存为空，第一波回调会触发一次受节流保护的强刷（不影响正确性，只影响延迟）；
-> 「每日定时刷新」仍**没有消费者**（`wxmc.wechat.platform-cert-refresh-cron` 无人读取）。
+> 这种最难排查的状态。三条刷新路径都已就位：
+> ① **每日 03:30 全量刷新**（`ScheduledJobs.refreshPlatformCertificates` ← `wxmc.wechat.pay.platform-cert-refresh-cron`）；
+> ② **未命中强刷**（带 30s 节流）；③ **手动强刷**（`POST /api/v1/platform-certs/refresh`）。
+> 代价：重启后缓存为空，第一波回调会走一次惰性强刷（不影响正确性，只影响延迟）。
 
 ---
 
@@ -191,7 +191,7 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 |---|---|
 | 认证 | JWT `Authorization: Bearer <token>`；`/auth/login`、`/auth/mfa/verify`、`/auth/refresh` 放行 |
 | 授权 | `@RequirePermission(Permission.X)` + `PermissionInterceptor`（拦截 `/api/**`）；默认拒绝（`anyRequest().authenticated()`） |
-| 限流 | 三层令牌桶（IP 级）：常规 `100/s`（burst 200，可配 `wxmc.security.ip-rate-limit-*`）；登录 `5/s`（burst 10）；回调 `200/s`（burst 400）。超限 `429` + `Retry-After: 1` + `X-RateLimit-Remaining` |
+| 限流 | 三层令牌桶（IP 级）：常规 `100/s`（burst 200，可配 `wxmc.security.ip-rate-limit-*`）；登录 `5/s`（burst 10）；回调 `200/s`（burst 400）。超限 `429` + `Retry-After: 1` + `X-RateLimit-Remaining`。**IP 口径**：`wxmc.security.trust-forwarded-headers` 默认 `false` → 取 `remoteAddr`；只有前置代理确实覆写 `X-Forwarded-For` 时才设 `true`（启动时 `ProxyTrustInitializer` 打印当前取值） |
 | 防重放 | 回调侧：`Wechatpay-Timestamp` ±5 分钟窗口（`notifyTimestampTolerance`），超窗拒收 |
 | 幂等 | `Idempotency-Key`（写方法、非 `/api/v1/auth/**`）；同 key 同指纹重放首次响应，处理中 `409`，指纹不同 `409`；失败不缓存 |
 | 参数校验 | Bean Validation（`@NotBlank`/`@Min`/`@Max`/`@NotNull`）；单笔金额上限 100 万元 |
@@ -208,7 +208,7 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 | 步 | 动作 | 代码 | 失败行为 |
 |---|---|---|---|
 | 1 | **报文 ≤64KB** | `RawNotify.withinSizeLimit()`（`MAX_BODY_BYTES = 64*1024`）、`RequestSizeLimitFilter` | 拒收，非 200 |
-| 2 | **验签**：用 `Wechatpay-Serial` 匹配平台证书，验 `Wechatpay-Signature` | `WechatNotifyVerifier.parse` → `WechatPaySigner.verify` | `401` + 写 `notify_log`（`signature_valid=0`） |
+| 2 | **验签**：用 `Wechatpay-Serial` 匹配平台证书，验 `Wechatpay-Signature` | `WechatNotifyVerifier.parse` → `WechatPaySigner.verify` | 签名不符 → `401` + 写 `notify_log`（`signature_valid=0`）；**平台证书不可用 → `503`**（让微信退避重试） |
 | 3 | **时间戳校验** ±5 分钟 | `requireFreshTimestamp` | 拒收 |
 | 4 | **解密** `AEAD_AES_256_GCM`，校验 `associated_data`/`nonce`/tag | `AeadAesCipher`（SDK 实现，单测用 `javax.crypto` 交叉验证） | 拒收（错误码统一） |
 | 5 | **幂等**：`event_type:业务单号:通知id` 唯一键 | `notify_log.uk_notify_dedup` + `insertIfAbsent` | 唯一键冲突 → 200「重复通知，已忽略」 |
@@ -305,58 +305,61 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 ### 13.1 会话与令牌
 
 1. **刷新令牌在响应体里返回，而不是 HttpOnly + Secure + SameSite Cookie**。
-   `TokenPair(accessToken, refreshToken, expiresInSeconds)` 走 JSON，前端只能存 `sessionStorage`（或纯内存）。
-   → 任何 XSS 都能读到刷新令牌。**这是当前最值得优先修的安全项**：改成 Cookie 承载刷新令牌 + CSRF 双校验。
-2. **JWT 密钥无 `kid` 与轮换机制**：轮换 `WXMC_JWT_SECRET` 会让所有在线会话（含小程序 2h 令牌）立即失效
-   （可接受，但要知道）。
-3. **小程序令牌与管理端令牌共用同一把 HS256 密钥**：靠 `typ` 声明隔离。若不慎在某处漏掉 `typ` 校验，
-   两类令牌就会互通——评审时请把 `typ` 校验当成资金路径同等对待。
-4. **无 IP 白名单/异地登录告警**：企划书 11.2 的"新 IP/新设备 → 邮件 + 企业微信告警"未实现（依赖通知中心 P1）。
+   `TokenPair(accessToken, refreshToken, expiresInSeconds)` 走 JSON。缓解措施（已落地）：
+   - 访问令牌**只在内存**（Pinia + `api/http.ts` 模块作用域），不写 localStorage；
+   - 刷新令牌默认只进 `sessionStorage`（关闭标签页即失效；`VITE_REFRESH_TOKEN_STORAGE=memory` 可完全内存化）；
+   - CSP 由**后端**（`SecurityConfiguration`：`default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'`）
+     与**前端构建**（`vite.config.ts` 生产注入 `script-src 'self'`）双重注入；全站不用 `v-html`。
+   **仍未消除的风险**：任何 XSS 都能读到刷新令牌。彻底修法是改 Cookie 承载 + CSRF 双校验——**尚未实施**。
+2. **JWT 密钥无 `kid` 与轮换机制**：轮换 `WXMC_JWT_SECRET` 会让所有在线会话（含小程序 2h 令牌）立即失效。
+3. **小程序令牌与管理端令牌共用同一把 HS256 密钥**：靠 `typ` 声明隔离。若某处漏掉 `typ` 校验，两类令牌就会互通
+   ——评审时请把 `typ` 校验当成资金路径同等对待。
+4. **无异地登录/新设备告警**：企划书 11.2 的"新 IP/新设备 → 邮件 + 企业微信告警"未实现（依赖通知中心 P1）。
 
-### 13.2 强制 MFA 尚未生效
+### 13.2 平台证书仅内存缓存
 
-`MfaGateFilter` 已实现（未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问 `/api/v1/auth/**`），
-但**没有注册到任何过滤器链**（`WebFilterConfiguration` 与 `SecurityConfiguration` 都没加它）。
-→ 现状：管理员可以不绑 MFA 就使用全部管理功能。**发版前必须修**（一行 `FilterRegistrationBean` 的事）。
+`PlatformCertManager` 把 `serial_no → 证书` 存在进程内存，`platform_cert` 表**未被读写**（刻意的取舍：避免
+"库里的证书与实际用于验签的证书不一致"）。三条刷新路径都已就位（每日 03:30 全量 / 未命中强刷含 30s 节流 / 手动强刷），
+**代价仅是重启后第一波回调走一次惰性强刷**。若需要"重启即热"可以后续接上 `platform_cert` 表。
 
-### 13.3 平台证书的管理方式
+### 13.3 回调与出站
 
-- 平台证书是**进程内存缓存**，`platform_cert` 表未被读写，`PlatformCertPort` 无实现。
-- 「每日定时拉取」（`wxmc.wechat.platform-cert-refresh-cron`）**没有消费者**：
-  `PlatformCertManager.refreshAll()` 存在，但没有 `@Scheduled` 调用它。
-- 后果：重启后缓存为空；第一波回调若请求头序列号不在缓存，会触发一次强刷（有 30s 节流保护），
-  正常情况下能自愈；但如果微信证书接口同时不可用，这一波回调会失败并由微信重试。
-- 单机/多实例都正确（每个实例各自缓存），只是多实例会各自向微信拉一次（有节流，量可控）。
+- **回调失败已按语义分级**：验签不符/时间戳超窗/解密失败/报文超限 → **401**；
+  我方平台证书或商户证书/APIv3 密钥不可用 → **503**（让微信退避重试，而不是误判成"签名错"）。
+  `CallbackAck` 带 `httpStatus` 字段，Controller 按它回写。
+- **出站 SSRF 防护仍只覆盖"固定目标"**：当前唯一出站目标是硬编码微信域名（`WechatPaySettings` 强制 `https://`，
+  `JdkWechatHttpClient` 不跟随重定向）；P1 上线通知中心（自定义 Webhook URL）时**必须**补内网/回环/元数据地址黑名单 + DNS 重绑定防护。
 
-### 13.4 回调与出站
+### 13.4 网络与部署
 
-- **回调失败统一返回 401**（含"平台证书不可用"这种本应 503 的情况）。
-  行为上无害（微信都会重试），但排障时容易误判为"有人伪造回调"。
-- **出站 SSRF 防护未实现**：当前唯一出站目标是硬编码的微信域名（`WechatPaySettings` 强制 `https://`），
-  所以暂时没有 SSRF 面；**P1 上线通知中心（自定义 Webhook URL）时必须补内网/回环/元数据地址黑名单 + DNS 重绑定防护**。
+- **`X-Forwarded-For` 默认不信任**（`wxmc.security.trust-forwarded-headers=false` → 取 `remoteAddr`）。
+  若你在 Nginx 后面部署，**要么**显式设该开关为 `true` 并确保 Nginx 用 `proxy_set_header X-Forwarded-For $remote_addr;`
+  **覆盖**（而不是追加），**要么**保持 `false` 并接受"所有流量共用一个 IP 桶"（限流粒度变粗，但不可被伪造）。
+  启动日志 `ProxyTrustInitializer` 会说明当前取值。
+- CORS 默认关闭（同源部署）；非必要不要开。
+- `deploy/nginx.conf`、`docker-compose.yml`、`.env.example` **尚未提交**，TLS 套件与安全响应头仍只是"设计上要求"。
 
-### 13.5 网络与部署
+### 13.5 数据与导出
 
-- `AuditContexts.clientIp()` **无条件信任 `X-Forwarded-For` 的第一段**。
-  → 若 Nginx 不覆盖该头，攻击者可以伪造 IP，从而**绕过 IP 限流**并污染审计 IP 字段。
-  部署时必须在 Nginx 里 `proxy_set_header X-Forwarded-For $remote_addr;`（覆盖而非追加）。
-- CORS 默认关闭（同源部署）。跨域直连会把令牌暴露面变大，非必要不要开。
-- `deploy/nginx.conf`、`deploy/docker-compose.yml`、`.env.example` **尚未提交**，
-  因此 TLS 套件、安全响应头、限流规则都还只是"设计上要求"。
-
-### 13.6 数据与导出
-
-- 「导出超 1000 行需审批 + 水印 + 2h 过期链接」未实现（当前同步 CSV 下载）。
-- 「审计表按月归档到对象存储 + WORM」未实现（表结构与代码未涉及归档）。
+- 「导出超 1000 行需审批 + 水印 + 2h 过期链接」未实现（当前是带 `data:export` 权限的同步 CSV 下载）。
+- 「审计表按月归档到对象存储 + WORM」未实现。
 - 「数据库账号无 `UPDATE`/`DELETE` 权限」需在 DB 初始化脚本里授予（`deploy/mysql-init.sql` **待补**）；
-  代码层面只保证不写 UPDATE/DELETE 语句。
+  代码侧只保证不写这类语句。
+- `contact_phone_cipher` 有密文列，但**领域层没有对应字段**、Web 也未接入（当前不采集手机号）。
+
+### 13.6 功能边界（不是缺陷但要知道）
+
+- **支付方式只支持 JSAPI / NATIVE**：H5、APP、付款码、分账、微信支付公钥模式均未实现
+  （传 `H5`/`APP` 会得到 `UNSUPPORTED_PAY_METHOD`）。
+- **`/api/v1/public/stores` 按商户维度返回**（缺 `StoreRepository`，`storeId` 恒为 `null`）→ 门店级切换未落地。
+- **契约瑕疵**：`DailyRow.merchantId` 是 `string`（其它视图是 number）；`GET /merchants` 返回数组且 `limit ≤ 100`（无分页/总数）；
+  `GET /users` 只有 `limit/offset`（无 `keyword`/`status` 过滤）；角色只能新建、**无编辑接口**。
+- **无 E2E / 真机 / 压测 / 渗透测试 / 演示环境**；README 三张图仍是占位图。
 
 ### 13.7 合规类
 
 - 等保 2.0 二级基线自查表、个人信息保护影响评估（PIA）文档**未整理**。
 - 渗透测试、DAST、真机支付联调**均未执行**。
-
----
 
 ## 14. 上线前安全自查（最少要过这些）
 

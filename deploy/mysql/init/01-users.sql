@@ -53,8 +53,11 @@
 -- 1. 兜底清理（官方镜像也会做，这里显式重复一遍便于审计留痕）
 -- ---------------------------------------------------------------------------
 
--- 匿名账号是历史遗留的经典提权入口，必须确认不存在
-DELETE FROM mysql.user WHERE User = '';
+-- 匿名账号是历史遗留的经典提权入口，必须确认不存在。
+-- 用 DROP USER 而不是 DELETE FROM mysql.user：后者是直接改系统表，MySQL 8.4 起
+-- 对系统表的直接 DML 支持越来越收紧，官方推荐的是 SQL 语句方式（也更安全）。
+DROP USER IF EXISTS ''@'localhost';
+DROP USER IF EXISTS ''@'%';
 
 -- 官方镜像默认创建的 test 库任何人都能访问，生产必须删掉
 DROP DATABASE IF EXISTS test;

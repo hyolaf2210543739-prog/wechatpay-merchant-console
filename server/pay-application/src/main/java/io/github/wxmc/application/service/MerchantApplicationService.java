@@ -71,10 +71,14 @@ public class MerchantApplicationService {
             merchants.findByMerchantNo(merchant.merchantNo()).ifPresent(existing -> {
                 throw new DomainException(ErrorCodes.PARAM_INVALID, "商户号已存在: " + existing.merchantNo());
             });
-            merchants.insert(merchant);
-            audit.success(context, AuditAction.MERCHANT_CREATE, "MERCHANT", merchant.merchantNo(),
-                null, snapshot(merchant));
-            return merchant;
+            long id = merchants.insert(merchant);
+            // 回读已落库的聚合：仓储生成的 id 必须回填到返回对象，
+            // 否则接口返回 id=0，前端点"详情"会 404（真实踩到的坑）。
+            Merchant persisted = merchants.findById(id)
+                .orElseThrow(() -> new DomainException(ErrorCodes.MERCHANT_NOT_FOUND, "商户写入后回读失败"));
+            audit.success(context, AuditAction.MERCHANT_CREATE, "MERCHANT", persisted.merchantNo(),
+                null, snapshot(persisted));
+            return persisted;
         });
     }
 

@@ -8,13 +8,15 @@
 
 | 能力 | 状态 |
 |---|---|
-| MySQL 8 单实例 + Flyway 自动建表（V1–V4） | ✅ 可用 |
-| 服务端以 MySQL 启动 | ✅ 可用（需自行准备 JDK 17 + Maven，或自行构建镜像） |
+| MySQL 8 单实例 + Flyway 自动建表（**V1–V5**） | ✅ 可用 |
+| 服务端以 MySQL 启动 | ✅ 可用（需 JDK 17 + Maven，或自行构建镜像） |
+| `dev` 档（H2 内存库，无需 MySQL/Redis） | ✅ **可跑**：`db/test/h2-schema.sql` 已随 `pay-adapter-persistence` 的 `src/main/resources` 发布；`dev` 档关掉 Redis 与定时任务，并显式 `management.health.redis.enabled=false`（否则健康检查会因 Redis 不可达整体 503） |
+| 服务端测试 | ✅ `mvn -B verify` 全绿（584 个测试） |
 | `docker compose up -d` 一键起全栈 | ⬜ **`deploy/` 目录当前为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 都还没提交 |
-| `dev` 档（H2 内存库，无需 MySQL/Redis） | ⬜ **跑不起来**：`application-dev.yml` 引用的 `db/test/h2-schema.sql` 与 `h2-demo-data.sql` 只在 `src/test/resources`（后者根本不存在），运行时类路径找不到 |
 | 新机器 30 分钟完成首笔测试支付 | ⬜ 未验证（需要真实商户号 + 已备案回调域名） |
 
-所以本手册给的是**手工部署路径**（可用），以及一键部署的**目标形态**（待补）。
+所以本手册给的是**手工部署路径**（可用）与 **`dev` 档本地体验路径**（可用），
+以及一键部署的**目标形态**（待补）。
 
 ---
 
@@ -121,21 +123,30 @@ docker compose up -d
 
 ## 3. 环境变量全表
 
-**图例**：`✅ 生效` = 有代码读取；`⚠️ 键名失效` = yml 里有但没人读（设了也没用）；`⬜ 无消费者` = 有键但功能未实现。
+**图例**：`✅ 生效` = 有代码/配置读取；`⬜ 未实现` = 键存在但功能未做。
+本表以 `server/pay-bootstrap/src/main/resources/application.yml` 与
+`CryptoConfiguration` / `WechatConfiguration` / `BillStorageConfiguration` 的**实际读取点**为准，
+已与代码逐键核对（历史版本里 `wxmc.crypto.kek-*`、`wxmc.storage.bill-dir`、`wxmc.wechat.api-base-url`
+三处错位**已修正**）。
 
 ### 3.1 必填（缺失会拒绝启动）
 
 | 环境变量 | 用途 | 默认 | 怎么生成 |
 |---|---|---|---|
 | `WXMC_JWT_SECRET` | 管理端/小程序令牌 HS256 密钥 | 无（**缺失即启动失败**） | `openssl rand -base64 48`（≥32 字节，`JwtTokenIssuer` 构造时校验） |
-| `WXMC_KEK_BASE64` | 信封加密主密钥（KEK） | 无（**缺失即启动失败**） | `openssl rand -base64 32`（必须解码后正好 32 字节） |
-| `WXMC_ADMIN_INITIAL_PASSWORD` | 首启创建的管理员口令 | 无（首次启动缺失即失败） | 自己定：≥12 位、含大写/小写/数字/符号中至少三类、不含用户名 |
-| `WXMC_DB_PASSWORD` | 数据库口令 | 空 | 数据库侧设定 |
+| `WXMC_KEK_BASE64` | 信封加密主密钥（KEK） | 无（**缺失即启动失败**） | `openssl rand -base64 32`（解码后必须正好 32 字节） |
+| `WXMC_ADMIN_INITIAL_PASSWORD` | 首启创建的管理员口令 | 无（首次启动缺失即失败） | 自定：≥12 位、含大写/小写/数字/符号至少三类、不含用户名 |
+| `WXMC_DB_PASSWORD` | 数据库口令 | 空 | 数据库侧设定（`dev` 档用 H2 不需要） |
 
-> `WXMC_ADMIN_INITIAL_PASSWORD` 只在**库中没有任何用户**时使用。之后启动会被忽略（日志：`已存在用户，跳过初始化管理员创建`）。
-> 本地演示想跳过：`WXMC_BOOTSTRAP_ALLOW_INSECURE_START=true`（会明确 WARN，且系统没有任何可用账号）。
+> **KEK 不走 Spring 配置**：`EnvelopeCipher` 直接读环境变量
+> `WXMC_KEK_BASE64`（必填）、`WXMC_KEK_VERSION`（默认 1）、`WXMC_KEK_ID_<版本>`（轮换期保留旧版本）。
+> 这样"主密钥"只有一条进入路径，减少它出现在配置文件/日志里的机会——`application.yml` 里也已注明这一点。
+>
+> `WXMC_ADMIN_INITIAL_PASSWORD` 只在**库中没有任何用户**时使用；之后启动会被忽略
+> （日志：`已存在用户，跳过初始化管理员创建`）。本地演示可设
+> `WXMC_BOOTSTRAP_ALLOW_INSECURE_START=true` 跳过（会明确 WARN，且系统没有任何可用账号）。
 
-### 3.2 数据源与 Redis
+### 3.2 数据源、Redis 与代理
 
 | 环境变量 | 对应属性 | 默认 | 说明 |
 |---|---|---|---|
@@ -144,58 +155,63 @@ docker compose up -d
 | `WXMC_DB_POOL_SIZE` | `spring.datasource.hikari.maximum-pool-size` | `24` | 公式 `CPU×2+磁盘数`；中型 20–30；观 `hikaricp_connections_pending` |
 | `WXMC_FLYWAY_ENABLED` | `spring.flyway.enabled` | `true` | 生产**不要**关；`clean-disabled: true` 已写死 |
 | `WXMC_REDIS_HOST` / `WXMC_REDIS_PORT` / `WXMC_REDIS_PASSWORD` | `spring.data.redis.*` | `localhost` / `6379` / 空 | |
-| `WXMC_REDIS_ENABLED` | `wxmc.redis.enabled` | `true` | ✅ 生效。`true` → `RedisInfraConfiguration`（Redis 挂了自动退化到内存实现）；`false` → `InMemoryInfraConfiguration`（**仅单实例**） |
+| `WXMC_REDIS_ENABLED` | `wxmc.redis.enabled` | `true` | ✅ `true` → `RedisInfraConfiguration`（连不上自动退化到进程内实现）；`false` → `InMemoryInfraConfiguration`（**仅单实例**）。`dev` 档设为 `false` |
+| `WXMC_TRUST_FORWARDED_HEADERS` | `wxmc.security.trust-forwarded-headers` | **`false`** | ✅ **默认不信任 `X-Forwarded-For`**。只有部署在"会覆写该头"的代理之后才设 `true`，否则 IP 可被伪造（绕过限流 / 污染审计 IP）。启动时 `ProxyTrustInitializer` 会打一条日志说明当前取值 |
 
 ### 3.3 安全
 
 | 环境变量 | 对应属性 | 默认 | 说明 |
 |---|---|---|---|
-| `WXMC_ALLOWED_ORIGINS` | `wxmc.security.allowed-origins` | 空（**不开放任何跨域**） | 逗号分隔；同源部署留空。开了就要接受令牌暴露面变大 |
-| `WXMC_KEK_VERSION` | `EnvelopeCipher.ENV_KEK_VERSION` | `1` | ✅ 当前加密使用的 KEK 版本号 |
-| `WXMC_KEK_ID_<版本号>` | `EnvelopeCipher.ENV_KEK_ID_PREFIX + n` | 无 | ✅ 历史 KEK（只用于解密），探测 1~16 版 |
-| `WXMC_KEK_ID` | `wxmc.crypto.kek-id` | `v1` | ⚠️ **键名失效**：无人读取，改它没有任何效果 |
-| `WXMC_PREVIOUS_KEK_ID` / `WXMC_PREVIOUS_KEK_BASE64` | `wxmc.crypto.previous-kek-*` | 空 | ⚠️ **键名失效**：轮换请用 `WXMC_KEK_VERSION` + `WXMC_KEK_ID_<n>` |
+| `WXMC_ALLOWED_ORIGINS` | `wxmc.security.allowed-origins` | 空（**不开放任何跨域**） | 逗号分隔；同源部署留空 |
+| `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<版本>` | 由 `EnvelopeCipher` 直读 | `1` / 无 | ✅ 当前加密版本 + 历史版本（只用于解密），探测 1~16 版 |
 
-> `wxmc.security.access-token-ttl`（15m）、`mfa-challenge-ttl`（5m）、`ip-rate-limit-per-second`（100）、
-> `ip-rate-limit-burst`（200）都在 yml 里写死为默认值，如需调整用 `--wxmc.security.xxx=` 或 `SPRING_APPLICATION_JSON`。
+> `wxmc.security.access-token-ttl`（15m）、`mfa-challenge-ttl`（5m）、
+> `ip-rate-limit-per-second`（100）、`ip-rate-limit-burst`（200）在 yml 里是固定默认值，
+> 如需调整用 `--wxmc.security.xxx=` 或 `SPRING_APPLICATION_JSON`。
 
-### 3.4 微信支付
+### 3.4 微信支付（全部在 `wxmc.wechat.pay.*` 下）
 
-| 环境变量 | 对应属性 | 默认 | 状态 |
+| 环境变量 | 对应属性 | 默认 | 说明 |
 |---|---|---|---|
-| `WXMC_NOTIFY_URL_TEMPLATE` | `wxmc.wechat.notify-url-template` | `https://notify.example.com/notify/wechat/{merchantId}` | ✅ **必改**：`NotifyUrlProvider` 用它拼回调地址（前端无法指定 notify_url） |
-| `WXMC_WECHAT_PAY_API_BASE_URL` | `wxmc.wechat.pay.api-base-url` | `https://api.mch.weixin.qq.com` | ✅ `WechatConfiguration` 读取（**注意不是** `WXMC_WECHAT_API_BASE`） |
-| `WXMC_WECHAT_PAY_TOKEN_BASE_URL` | `wxmc.wechat.pay.token-base-url` | `https://api.weixin.qq.com` | ✅ `code2session` / `access_token` 用 |
-| `WXMC_WECHAT_PAY_CONNECT_TIMEOUT` / `..._REQUEST_TIMEOUT` | `wxmc.wechat.pay.connect-timeout` / `request-timeout` | `5s` / `15s` | ✅ |
-| `WXMC_WECHAT_PAY_MAX_RESPONSE_BYTES` | `wxmc.wechat.pay.max-response-bytes` | `33554432`（32MB） | ✅ 超限直接失败（不可重试） |
-| `WXMC_WECHAT_PAY_NOTIFY_TIMESTAMP_TOLERANCE` | `wxmc.wechat.pay.notify-timestamp-tolerance` | `5m` | ✅ 回调时间戳窗口，**生产不要调大** |
-| `WXMC_WECHAT_PAY_PLATFORM_CERT_MIN_REFRESH_INTERVAL` | `...platform-cert-min-refresh-interval` | `30s` | ✅ 未命中强刷的节流窗口 |
-| `WXMC_WECHAT_PAY_PLATFORM_CERT_EXPIRY_WARNING_WINDOW` | `...platform-cert-expiry-warning-window` | `7d` | ✅ 到期告警窗口 |
-| `WXMC_WECHAT_PAY_CHANNEL_CACHE_TTL` / `..._CREDENTIAL_CACHE_TTL` | `...channel-cache-ttl` / `credential-cache-ttl` | `10m` / `10m` | ✅ 证书轮换后最长生效延迟 |
-| `WXMC_WECHAT_API_BASE` | `wxmc.wechat.api-base-url` | 微信正式域名 | ⚠️ **键名失效**（实际用上面的 `wxmc.wechat.pay.api-base-url`） |
-| `WXMC_PLATFORM_CERT_CRON` | `wxmc.wechat.platform-cert-refresh-cron` | `0 0 4 * * *` | ⬜ **无消费者**：没有定时任务读它（平台证书只在未命中时惰性刷新 + 手动强刷） |
+| `WXMC_WECHAT_API_BASE` | `wxmc.wechat.pay.api-base-url` | `https://api.mch.weixin.qq.com` | 支付 APIv3 地址 |
+| `WXMC_WECHAT_TOKEN_BASE` | `wxmc.wechat.pay.token-base-url` | `https://api.weixin.qq.com` | `code2session` / `access_token` |
+| `WXMC_WECHAT_UA` | `wxmc.wechat.pay.user-agent` | `wxmc-wechat-adapter/0.1.0` | 便于微信侧排障定位 |
+| `WXMC_NOTIFY_URL_TEMPLATE` | `wxmc.wechat.notify-url-template` | `https://notify.example.com/notify/wechat/{merchantId}` | ✅ **必改**：`NotifyUrlProvider` 用它拼回调地址。前端**不能**指定 `notify_url`（防 SSRF / 回调劫持） |
+| `WXMC_PLATFORM_CERT_CRON` | `wxmc.wechat.pay.platform-cert-refresh-cron` | `0 30 3 * * *` | ✅ 平台证书每日全量刷新（`ScheduledJobs.refreshPlatformCertificates`） |
+
+其余 `wxmc.wechat.pay.*` 项在 yml 内固定为安全默认值（可用 `--` 或环境变量按 Spring 宽松绑定覆盖）：
+
+| 属性 | 默认 | 为什么是这个值 |
+|---|---|---|
+| `connect-timeout` / `request-timeout` | `5s` / `15s` | 连接超时要短（快速失败），读超时要能覆盖账单下载 |
+| `max-response-bytes` | `33554432`（32MB） | 超限直接失败且**不可重试**，防异常响应打满堆 |
+| `notify-timestamp-tolerance` | `5m` | 回调时间戳窗口；**生产不要调大**（窗口越大重放窗口越大） |
+| `platform-cert-min-refresh-interval` | `30s` | 未命中强刷的节流窗口（防伪造序列号放大攻击） |
+| `platform-cert-expiry-warning-window` | `7d` | 平台证书到期告警窗口 |
+| `channel-cache-ttl` / `credential-cache-ttl` | `10m` / `10m` | 证书/密钥轮换后最长生效延迟 |
 
 ### 3.5 存储与定时任务
 
-| 环境变量 | 对应属性 | 默认 | 状态 |
+| 环境变量 | 对应属性 | 默认 | 说明 |
 |---|---|---|---|
-| `WXMC_BILL_DIR` | `wxmc.bill.dir`（`BillStorageConfiguration`） | `./data/bills` | ✅ **必须挂持久卷**（账单是审计证据）。注：yml 里写的键是 `wxmc.storage.bill-dir`（失效），但同名环境变量对两者都生效，所以设它是对的 |
-| `WXMC_RECONCILE_CRON` | `wxmc.jobs.reconcile-cron` | `0 0 2 * * *` | ✅ 日终对账（须 08:00 前跑完） |
-| `WXMC_REPORT_CRON` | `wxmc.jobs.report-cron` | `0 30 7 * * *` | ✅ 报表预聚合 |
-| `WXMC_AUDIT_CHAIN_CRON` | `wxmc.jobs.audit-chain-cron` | `0 0 3 * * *` | ✅ 审计链校验 |
-| `WXMC_CERT_RETIRE_CRON` | `wxmc.jobs.certificate-cron` | `0 15 * * * *` | ✅ 证书退役 |
-| `WXMC_JOBS_ENABLED` | `wxmc.jobs.enabled` | `true` | ⚠️ **键名失效**：`JobsProperties` 未被使用，设 `false` **不会**关掉定时任务 |
+| `WXMC_BILL_DIR` | `wxmc.bill.dir` | `./data/bills` | ✅ **必须挂持久卷**（账单是审计证据，容器重建丢了等于没有留痕） |
+| `WXMC_JOBS_ENABLED` | `wxmc.jobs.enabled` | `true` | ✅ **已生效**：`ScheduledJobs` 上有 `@ConditionalOnProperty(name="wxmc.jobs.enabled", matchIfMissing=true)`；设 `false` 真的不会注册任何定时任务（`dev` 档就是这么关的） |
+| `WXMC_RECONCILE_CRON` | `wxmc.jobs.reconcile-cron` | `0 0 2 * * *` | 日终对账（须 08:00 前跑完） |
+| `WXMC_REPORT_CRON` | `wxmc.jobs.report-cron` | `0 30 7 * * *` | 报表预聚合 |
+| `WXMC_AUDIT_CHAIN_CRON` | `wxmc.jobs.audit-chain-cron` | `0 0 3 * * *` | 审计链校验 |
+| `WXMC_CERT_RETIRE_CRON` | `wxmc.jobs.certificate-cron` | `0 15 * * * *` | 商户证书退役（并存期满 24h） |
 
-> 其余任务的延迟键（可直接用 `--` 或 `SPRING_APPLICATION_JSON` 覆盖）：
-> `wxmc.jobs.notify-consumer-delay-ms`(1000)、`query-compensation-delay-ms`(60000)、
-> `expire-close-delay-ms`(300000)、`refund-retry-delay-ms`(120000)、`notify-requeue-delay-ms`(300000)。
+> 五个"固定延迟"任务的间隔在 yml 里是字面值（`notify-consumer-delay-ms: 1000`、
+> `query-compensation-delay-ms: 60000`、`expire-close-delay-ms: 300000`、
+> `refund-retry-delay-ms: 120000`、`notify-requeue-delay-ms: 300000`），
+> 要调整用 `--wxmc.jobs.xxx=` 或 `SPRING_APPLICATION_JSON`。
 
 ### 3.6 小程序
 
 | 环境变量 | 对应属性 | 默认 | 说明 |
 |---|---|---|---|
-| `WXMC_MINIPROGRAM_APP_SECRETS` | `wxmc.miniprogram.app-secrets` | 空 | ✅ 兜底用，格式 `appid:secret,appid2:secret2`；**生产建议写商户表**（`merchant.app_secret_cipher`，信封加密） |
-| `WXMC_MINIPROGRAM_TEMPLATES` | `wxmc.miniprogram.templates` | 空 | ✅ 订阅消息模板，格式 `key:templateId:标题,...` |
+| `WXMC_MP_APP_SECRETS` | `wxmc.miniprogram.app-secrets` | 空 | ✅ 兜底用，格式 `appid:secret,appid2:secret2`；**生产建议写商户表**（`merchant.app_secret_cipher`，信封加密） |
+| `WXMC_MP_SUBSCRIBE_TEMPLATES` | `wxmc.miniprogram.templates` | 空 | ✅ 订阅消息模板，格式 `key:templateId:标题,...` |
 
 ### 3.7 运维杂项
 
@@ -207,6 +223,7 @@ docker compose up -d
 | `WXMC_LOG_LEVEL` | `logging.level.io.github.wxmc` | `INFO` | 排障临时调 `DEBUG` |
 | `WXMC_LOG_FILE` | `logging.file.name` | `./logs/wxmc.log` | 滚动：200MB/文件、保留 30 天、总上限 5GB |
 | `WXMC_BOOTSTRAP_ALLOW_INSECURE_START` | `wxmc.bootstrap.allow-insecure-start` | `false` | 仅本地演示，**生产禁止** |
+| `WXMC_ADMIN_USERNAME` | `wxmc.bootstrap.admin-username` | `admin` | 首启管理员用户名 |
 
 ### 3.8 前端（`web/.env`）
 
@@ -217,8 +234,6 @@ docker compose up -d
 | `VITE_USE_MOCK` | `false` | `true` = 纯前端演示（无需后端） |
 | `VITE_MOCK_DELAY` | `260` | Mock 延迟 |
 | `VITE_REFRESH_TOKEN_STORAGE` | `session` | `session`（标签页级）/ `memory`（刷新即失效） |
-
----
 
 ## 4. 升级与回滚
 
@@ -303,8 +318,9 @@ docker compose up -d
 | `缺少环境变量 WXMC_KEK_BASE64，拒绝启动` | KEK 缺失 | `openssl rand -base64 32`；**轮换时保留旧版本** |
 | `首次启动必须设置管理员初始口令：WXMC_ADMIN_INITIAL_PASSWORD` | 库为空且未设初始口令 | 设置后重启（或本地演示设 `WXMC_BOOTSTRAP_ALLOW_INSECURE_START=true`） |
 | `WXMC_KEK_BASE64 不是合法的 Base64 文本` / `必须是 32 字节` | KEK 格式错 | 确认是 `openssl rand -base64 32` 的输出（解码后 32 字节） |
-| Flyway `Validate failed: Migration checksum mismatch` | 有人改了已应用的迁移脚本 | 恢复原脚本，新增 `V5__...sql` 做修正 |
-| `Cannot read SQL script from classpath resource [db/test/h2-schema.sql]` | 用了 `dev` 档，但 H2 脚本不在运行时类路径 | 改用 MySQL；或把 H2 脚本移到 `src/main/resources`（见缺口） |
+| Flyway `Validate failed: Migration checksum mismatch` | 有人改了已应用的迁移脚本 | 恢复原脚本，新增 `V6__...sql` 做修正 |
+| `dev` 档启动后 `/actuator/health` 返回 503 | 未关 Redis 健康检查 | `dev` 档已在 yml 里设 `management.health.redis.enabled=false`；自定义 profile 时请照抄 |
+| `dev` 档报 `Cannot read SQL script from classpath resource [db/test/h2-schema.sql]` | 镜像里缺 `pay-adapter-persistence` 的 resources | 确认打包包含 `db/test/h2-schema.sql`（该文件现在位于 `src/main/resources`，随 jar 发布） |
 | `Could not resolve placeholder '...'` | 引用了不存在的环境变量 | 检查第 3 节表格 |
 | `No qualifying bean of type ... Port` | 某端口未装配 | 检查是否误关 `wxmc.redis.enabled` 导致两套配置都不生效（正常情况会二选一） |
 
@@ -312,7 +328,8 @@ docker compose up -d
 
 | 症状 | 排查顺序 | 常见原因 |
 |---|---|---|
-| **回调全部 401** | ① 看应用日志 `回调验签/解密失败 merchantId=... reason=...`；② 看 `notify_log`（`signature_valid=0`）；③ 比对请求头 `Wechatpay-Serial` 与 `GET /api/v1/platform-certs` 返回的序列号 | 平台证书缓存里没有该序列号（重启后常见，会自动强刷一次，有 30s 节流）；或商户 APIv3 密钥配错（解密失败）；或商户证书未配置（日志：`商户证书未配置，无法验签`） |
+| **回调全部 401**（`code=FAIL`） | ① 看应用日志 `回调验签/解密失败 merchantId=... reason=...`；② 看 `notify_log`（`signature_valid=0`）；③ 比对请求头 `Wechatpay-Serial` 与 `GET /api/v1/platform-certs` 返回的序列号 | 401 = **报文本身有问题**（验签不符、时间戳超窗、解密失败、报文 >64KB）。注意区分下一行：证书不可用不是 401 |
+| **回调返回 503** | 看日志是否 `平台证书不可用` / `商户证书未配置` | 503 = **我方暂时不可用**（`CallbackAck.temporaryUnavailable`）：平台证书拉不到、商户证书/APIv3 密钥未配。回 503 是让微信**退避重试**，而不是判它签名错——看到 503 请修证书/密钥，不要改验签逻辑 |
 | 401 且 `reason` 指向签名不符、serial 却正确 | 服务器时钟 | `Wechatpay-Timestamp` 偏差 > 5 分钟窗口；开 NTP（`timedatectl`/`chrony`） |
 | 回调 413 | 报文超限 | 回调体 > 64KB（正常回调只有几 KB，超大报文通常是伪造或异常事件）→ 查网关与 WAF |
 | 回调 200 但订单不动 | ① `notify_log.process_result` 是否 `PENDING`；② 定时任务是否在跑（`消费回调 N 条` 日志）；③ 是否多实例下队列实现不一致 | `EventQueue` 没被消费（任务被关/实例换成了内存队列）；或回调事件类型没匹配到（`event_type` 不含 `TRANSACTION`/`REFUND`）；补投任务每 5 分钟会重投 |
@@ -345,28 +362,38 @@ docker compose up -d
 |---|---|---|
 | 日志出现 `【P0】审计链校验失败` / 接口 `70003` | `GET /api/v1/audit/verify?from=&to=` 看 `brokenIndex` 与 `reason` | 断链意味着**记录被删除或被修改**。先保全现场（导出该窗口审计），再查 DB 账号权限与是否有直连改库操作 |
 | 审计链校验报 `10001 窗口超过 10000 条` | 窗口太大 | 按天或更小窗口分批校验 |
-| 429 `请求过于频繁` | 登录接口 5/s（`RateLimitFilter` 的 login 桶）或 IP 桶 100/s | 检查是否撞库；确认 Nginx **覆盖** `X-Forwarded-For`（否则 IP 可伪造，全站共用一个桶） |
+| 429 `请求过于频繁` | 登录接口 5/s（`RateLimitFilter` 的 login 桶）或 IP 桶 100/s | 检查是否撞库。**IP 口径**：默认 `wxmc.security.trust-forwarded-headers=false` → 取 `remoteAddr`（就是代理 IP）；若已部署在会覆写 `X-Forwarded-For` 的 Nginx 之后，请显式设 `WXMC_TRUST_FORWARDED_HEADERS=true`，否则所有用户共用一个桶 |
 | 413 | 请求体 >256KB | 前端不要一次提交超大 JSON（如整批导出条件） |
 | `HikariPool-1 - Connection is not available, request timed out after 3000ms` | 连接池耗尽 | 查长事务（禁事务内调外部 HTTP）、查慢查询、适度加大 `WXMC_DB_POOL_SIZE` |
 | Redis 探活失败但业务正常 | **预期行为** | `RedisInfraConfiguration` 已退化到进程内实现；但**多实例下幂等/锁会退化为单实例语义**，应尽快恢复 Redis |
 | 多实例部署对账重复跑/账单接口被限流 | `@Scheduled` 无分布式调度 | 只在 1 台开任务，或换 XXL-Job / 加分布式锁（`LockRegistry` 可用） |
 | `GET /api/v1/system/health` 返回 403 | 该接口需要 `config:manage` 权限 | 用管理员账号，或把 `config:manage` 授权给值班角色 |
+| 管理员登录后**所有业务接口都 403 + `10008`** | 强制 MFA 闸门生效了 | 到「个人设置」绑定 TOTP 再操作；这是设计行为（未绑定 MFA 的 `SUPER_ADMIN`/`FINANCE` 只能访问 `/api/v1/auth/**`） |
+| 日志出现 `X-Forwarded-For 未被信任` 类提示 | `ProxyTrustInitializer` 启动日志 | 仅当"代理确实覆写该头"时才开 `WXMC_TRUST_FORWARDED_HEADERS=true` |
 
 ---
 
 ## 8. 已知缺口（必须知道才能跑起来）
 
-按"阻挡程度"排序：
+按"阻挡程度"排序。当前版本**服务端可跑、测试全绿**，剩下的都是"交付形态"与"验证性材料"：
 
 1. **`deploy/` 全空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 待补
    → 一键部署、TLS 配置、限流规则、审计表账号权限收窄都还没有落地载体。
-2. **`dev` 档跑不起来**：`application-dev.yml` 引用的 `classpath:db/test/h2-schema.sql`
-   与 `classpath:db/test/h2-demo-data.sql`（后者不存在）只在 `pay-adapter-persistence/src/test/resources`，
-   运行时类路径找不到 → 需移到 `src/main/resources` 或改用 MySQL。
-3. **强制 MFA 闸门未注册**：`MfaGateFilter` 已实现但没加到过滤器链 → 管理员不绑 MFA 也能用全部功能。
-4. **`wxmc.jobs.enabled` 无效**：想关定时任务只能改 cron 或注释代码。
-5. **平台证书定时刷新无消费者**：`WXMC_PLATFORM_CERT_CRON` 是死键；只在缓存未命中时惰性刷新 + 手动强刷。
-6. **配置键三处错位**（第 3 节已逐项标注 ⚠️）：`wxmc.crypto.kek-*`、`wxmc.wechat.api-base-url`、`wxmc.storage.bill-dir`。
-7. **备份/恢复演练未执行**，`docs/dr-drill.md` 未创建。
-8. **审计表归档（WORM）与「导出审批/水印/过期链接」未实现。**
-9. **本机无法验证构建**：文档编写环境没有可用的 JDK/Maven，所有构建命令均来自 `pom.xml` 与 CI 配置，**未经本地实测**。
+2. **无压测 / 无真机联调 / 无备份恢复演练 / 无渗透测试**：所有 SLO 仍是设计目标
+   （见 [性能文档](performance.md#6-已知未完成的压测诚实清单)）。
+3. **平台证书只存进程内存**（`platform_cert` 表未使用）：重启后首次验签走"未命中→强刷"慢路径；
+   每日 03:30 有全量刷新任务，所以稳态下不会缺证书。
+4. **刷新令牌仍在响应体**（非 HttpOnly Cookie）：前端已把访问令牌限制在内存、刷新令牌限制在
+   `sessionStorage`（可配 `memory`），CSP 由后端与构建期双重注入，但 XSS 仍可读到刷新令牌。
+5. **审计表归档（对象存储 + WORM）与「导出审批 / 水印 / 2h 过期链接」未实现。**
+6. **`docs/dr-drill.md`（恢复演练记录）未创建。**
+7. **本机未直接跑构建**：文档编写环境没有可用 JDK/Maven，构建与覆盖率数字取自 CI
+   （`mvn -B verify` / nightly），命令本身引自 `pom.xml` 与 `.github/workflows/`。
+8. **多实例部署缺分布式调度**：`@Scheduled` 在多个实例上会重复触发（对账幂等，但会触发账单接口限流）；
+   需要"只在一台开任务"或换 XXL-Job / 加分布式锁（`LockRegistry` 已可用）。
+9. **无 E2E/演示环境/真实截图**：三张 README 截图仍是占位图（见 [docs/images/README.md](images/README.md)）。
+
+> 已修好、**不要再当成缺口**的历史项：强制 MFA 闸门（已注册）、`wxmc.jobs.enabled`（已生效）、
+> `dev` 档（已可跑）、配置键错位（已对齐）、`X-Forwarded-For`（默认不信任）、
+> 报表口径（改按 `paid_at`）、资金账单 D06（已比对）、汇总层校验（已补）、D02/D05 动作（已补）、
+> 主动查单退避（已加）、错误码→HTTP 映射（已修）。

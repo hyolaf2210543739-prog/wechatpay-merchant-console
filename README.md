@@ -34,14 +34,12 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 演示账号（Mock 模式）：`admin` / `demo123456`（需动态码 `123456`）、`finance01`、`demo`。
 细节见 [`web/README.md`](web/README.md)（前端）与 [`docs/deployment.md`](docs/deployment.md)（部署）。
 
-> **诚实声明**：第 3 行「后端 dev 档」目前**跑不起来**，原因不是业务代码，而是三件收尾工作没做完：
-> ① `application-dev.yml` 引用的 `classpath:db/test/h2-schema.sql` 与 `h2-demo-data.sql` 只存在于
-> `pay-adapter-persistence/src/test/resources`（且后者**根本不存在**），运行时类路径找不到；
-> ② `deploy/docker-compose.yml`、`deploy/.env.example`、`deploy/nginx.conf` 尚未提交；
-> ③ 强制 MFA 闸门 `MfaGateFilter` 已实现但**未注册到过滤器链**（管理员目前可以不绑 MFA）。
-> 用 MySQL 起服务端则不受 ① 影响。完整缺口清单见
-> [部署手册的「已知缺口」](docs/deployment.md#8-已知缺口必须知道才能跑起来)。
-> 前端 Mock 档不受影响，可以完整浏览全部页面。
+> 第 3 行两条路径都已实测可走：`dev` 档用 H2 内存库（schema 随 jar 发布，无需 MySQL/Redis），
+> 生产用 MySQL（表结构由 Flyway V1–V5 自动创建）。
+> **仍未完成的是"一键部署"与"验证性材料"**：`deploy/docker-compose.yml`、`.env.example`、`nginx.conf`
+> 尚未提交；全链路压测、真机支付联调、备份恢复演练、真实截图都还没做。
+> 完整缺口清单见 [部署手册的「已知缺口」](docs/deployment.md#8-已知缺口必须知道才能跑起来)，
+> 逐条列在 [CHANGELOG 的 Known Issues](CHANGELOG.md)。
 
 ---
 
@@ -60,15 +58,17 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 | 订单中心 | 下单（先本地后渠道）、重拉支付、主动查单、关单、查询 | ✅ | `OrderApplicationService` |
 | 订单中心 | 退款（部分/多次）、在途扣减、可退余额、行锁 | ✅ | `RefundApplicationService` |
 | 订单中心 | 大额/非工作时间双人复核（发起与复核拆成两个权限点） | ✅ | `RiskControlService`、`refund:create` / `refund:approve` |
-| 回调网关 | 验签 → 时间戳窗口 → 解密 → 幂等落库 → 立即 200 → 异步处理 | ✅ | `CallbackController`、`WechatNotifyVerifier`、`EventQueue`（Redis / 内存双实现） |
-| 对账中心 | T+1 下载交易/退款/资金三类账单、完整性校验、原文件 SHA256 留存 | ⚠️ | 三类账单均下载与留存（`LocalFileBillStorage`）；**资金账单只做完整性校验**，手续费差异核算未开 |
-| 对账中心 | 三方比对 + D01~D07 差异分类 + 人工处理留痕 + CSV 报告 | ✅ | `ReconcileEngine`、`ReconcileDiffAction` |
-| 数据看板 | 今日指标、趋势、商户 Top5、待办告警（非零即展示） | ✅ | `ReportApplicationService`、`LiveMetricsCache`（Redis / 内存） |
+| 回调网关 | 验签 → 时间戳窗口 → 解密 → 幂等落库 → 立即 200 → 异步处理 | ✅ | `CallbackController`、`WechatNotifyVerifier`、`EventQueue`（Redis / 内存双实现）；失败分级：验签/超限 **401**、我方证书不可用 **503**（让微信退避重试） |
+| 对账中心 | T+1 下载交易/退款/资金三类账单、完整性校验、原文件 SHA256 留存 | ✅ | 三类账单均下载与留存（`LocalFileBillStorage`）；资金账单比对**当日手续费合计**并产出 **D06** |
+| 对账中心 | 三方比对 + 汇总层校验 + D01~D07 差异分类 + 人工处理留痕 + CSV 报告 | ✅ | `ReconcileEngine`、`verifyAggregateTotals`、`ReconcileDiffAction`（含 `CLOSE_ORDER` / `RESEND_REFUND`） |
+| 数据看板 | 今日指标、趋势、商户 Top5、待办告警（非零即展示）；历史按 `paid_at` 聚合（当日退款的订单仍计入当日交易额） | ✅ | `ReportApplicationService.aggregateDaily`、`LiveMetricsCache` |
 | 权限审计 | RBAC 15 个权限点 + 数据范围（ALL/MERCHANT/STORE）+ 全量审计 | ✅ | `Permission`、`DataScope`、`AuditService` |
-| 权限审计 | 审计哈希链（自实现 canonical JSON）+ 每日校验 + 断链 P0 | ✅ | `AuditHasher`、`audit_chain_head` 单行锁 |
-| 一致性四道闸 | 唯一索引 / 回调幂等 / 主动查单 / 日终对账 | ✅ | 见 [对账与审计设计](docs/audit.md#5-一致性四道闸实现位置) |
+| 权限审计 | **管理员/财务强制 MFA**：未绑定者只能访问 `/api/v1/auth/**`，其它业务接口 403 + `10008` | ✅ | `MfaGateFilter`（已注册进 Security 链，`JwtAuthenticationFilter` 之后）；冒烟测试 `adminWithoutMfaIsGated` 守护 |
+| 权限审计 | 审计哈希链（自实现 canonical JSON，时间截断到毫秒）+ 每日校验 + 断链 P0 | ✅ | `AuditHasher`、`audit_chain_head` 单行锁、`V5` 把 `before/after_json` 改为 LONGTEXT（MySQL JSON 列会规范化文本导致自校验失败） |
+| 一致性四道闸 | 唯一索引 / 回调幂等 / 主动查单（**指数退避** 60s→3m→7m→15m→30m）/ 日终对账 | ✅ | 见 [对账与审计设计](docs/audit.md#5-一致性四道闸实现位置)、`CompensationBackoff` |
 | 管理端前端 | 15 个路由页面、按钮级权限、游标分页、虚拟滚动、CSV 导出防公式注入 | ✅ | `web/`（Vue 3 + TS + Element Plus） |
 | 小程序端 | 后台为小程序提供的 6 个能力（登录、预检、统一下单、结果查询、门店列表、订阅模板） | ✅ | `MiniProgramController`（`/api/v1/public/**`，独立 2h 令牌，与管理端权限完全隔离） |
+| 密钥运维 | APIv3 密钥 / AppSecret 写入与状态查询（只写不读，审计只记 `kekId`/版本） | ✅ | `MerchantSecretApplicationService`、`V4__merchant_secrets.sql`（8 列） |
 | 部署 | `docker compose up -d` 一键起全栈 | ⬜ | `deploy/` 目录当前为空 |
 | 压测 | 达到 [性能与容量](docs/performance.md) 中的 SLO | ⬜ | 尚未执行，见性能文档「已知未完成」 |
 
@@ -208,7 +208,7 @@ flowchart TD
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | M0 立项 | 企划书、原型、技术验证（1 分钱支付→回调→对账） | ✅ 企划书与代码骨架完成 |
-| M1 MVP | P0 六模块 + 四道闸 + 部署 | 🚧 代码已完成主体；**部署与联调未完成**（见上「诚实声明」） |
+| M1 MVP | P0 六模块 + 四道闸 + 部署 | 🚧 代码与测试已完成（`mvn -B verify` 全绿）；**一键部署、压测与真机联调未完成** |
 | M2 内测 | 3–5 家真实企业试用，连续 7 天对账零未处理差异 | ⬜ |
 | M3 开源 | 文档齐备、演示环境、安全策略 | 🚧 文档已齐备；演示环境待部署 |
 | M4 P1 | 分账、通知中心、开放 API | ⬜ |
@@ -216,6 +216,16 @@ flowchart TD
 
 尚未完成、且必须在发版前补上的硬项：一键部署脚本、全链路压测、真机（iOS/Android）支付联调、备份恢复演练。
 逐条列在 [性能文档](docs/performance.md#6-已知未完成的压测诚实清单) 与 [部署文档](docs/deployment.md#8-已知缺口必须知道才能跑起来)。
+
+### 质量基线（当前 CI 实测）
+
+| 项 | 数值 |
+|---|---|
+| 服务端测试 | **584 个全部通过**（`mvn -B verify`）：domain 77 / application 207 / persistence 127 / wechat 146 / web 20 / bootstrap 7 |
+| 覆盖率（行） | domain **77.3%**、application **96.2%**、persistence **85.6%**、wechat **85.4%**（门槛：domain/application ≥ 70%） |
+| 前端测试 | 10 个测试文件全绿（认证、契约 Mock、虚拟表格、金额/时间/错误码、权限指令、路由守卫等） |
+| 静态检查 | Checkstyle 通过（warning 即失败）；`mvn -Pdeep-audit verify` 启 SpotBugs |
+| 冒烟 | `ApplicationSmokeTest` 起完整 Spring 上下文并断言"未绑 MFA 的管理员被拦"（`adminWithoutMfaIsGated`） |
 
 ---
 
