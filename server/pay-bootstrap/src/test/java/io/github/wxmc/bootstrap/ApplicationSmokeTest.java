@@ -442,6 +442,37 @@ class ApplicationSmokeTest {
         assertThat(withDisabled).contains("SMOKE01");
     }
 
+    @Test
+    @Order(17)
+    @DisplayName("回调入口健壮性：畸形报文/超大报文/错误头一律 401/413/503，绝不 500 或泄露堆栈")
+    void callbackRobustnessAgainstMalformedInput() {
+        String[] payloads = {
+            "",
+            "{}",
+            "not-json-at-all",
+            "{\"id\":\"x\",\"resource\":{\"ciphertext\":\"!!!\"}}",
+            "\u0000\u0001\u0002",
+        };
+        for (String payload : payloads) {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            ResponseEntity<String> response = rest.exchange("/notify/wechat/1", HttpMethod.POST,
+                new HttpEntity<>(payload, headers), String.class);
+            assertThat(response.getStatusCode().value())
+                .as("payload=%s body=%s", payload, response.getBody())
+                .isIn(401, 413, 503);
+            assertThat(response.getBody()).doesNotContain("Exception", "java.", "at io.github");
+        }
+
+        // 超过 64KB 的报文必须 413（而不是读进内存后慢速失败）
+        String huge = "x".repeat(80 * 1024);
+        HttpHeaders hugeHeaders = new HttpHeaders();
+        hugeHeaders.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<String> tooLarge = rest.exchange("/notify/wechat/1", HttpMethod.POST,
+            new HttpEntity<>(huge, hugeHeaders), String.class);
+        assertThat(tooLarge.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------
