@@ -130,6 +130,23 @@ jobs:
           echo "OK: 无密钥类文件入库"
 
   # ---------------------------------------------------------------------------
+  # 3.5 SQL 语法校验（DDL 只在生产 MySQL 上执行，CI 无 MySQL 时用 MySQL 方言解析器兜底）
+  # ---------------------------------------------------------------------------
+  sql-validate:
+    name: SQL syntax (MySQL dialect)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install sqlglot
+        run: pip install sqlglot==30.38.0
+      - name: Validate migrations & deploy SQL
+        run: python3 scripts/validate-sql.py
+
+  # ---------------------------------------------------------------------------
   # 4. 依赖漏洞扫描（OSV.dev，脚本自维护：无第三方 action 版本漂移，且支持允许清单）
   #    允许清单在 security/osv-allowlist.txt，每条都必须写明理由与复评条件。
   # ---------------------------------------------------------------------------
@@ -181,6 +198,15 @@ jobs:
             exit 1
           fi
           echo "OK"
+
+      - name: Lint workflows (actionlint)
+        run: |
+          set -euo pipefail
+          VERSION=1.7.7
+          curl -sSfL -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          tar -xzf actionlint.tar.gz actionlint
+          ./actionlint -color .github/workflows/*.yml
 
       - name: Verify LICENSE / SECURITY policy present
         run: |
