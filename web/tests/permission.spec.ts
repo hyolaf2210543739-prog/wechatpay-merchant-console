@@ -58,14 +58,15 @@ describe('v-permission 指令', () => {
     expect(ids).toContain('refund:approve,order:read')
   })
 
-  it('缺少权限时把按钮从 DOM 移除', () => {
+  it('缺少权限时按钮不可见（display:none，而不是从 DOM 摘掉）', () => {
     grantUser(['order:read'])
     const wrapper = mount(buildComponent())
-    const ids = wrapper.findAll('button').map((item) => item.attributes('id'))
-    expect(ids).not.toContain('order:fix')
-    expect(ids).toContain('order:read')
-    // 数组写法是「任一命中」
-    expect(ids).toContain('refund:approve,order:read')
+    const hidden = wrapper.find('#order\\:fix')
+    expect(hidden.exists()).toBe(true)
+    // 用隐藏而不是删除：el-table 的固定列/展开行依赖稳定的锚点
+    expect((hidden.element as HTMLElement).style.display).toBe('none')
+    expect(hidden.attributes('aria-hidden')).toBe('true')
+    expect(wrapper.find('#order\\:read').isVisible()).toBe(true)
   })
 
   it('.disable 修饰符改为置灰而不是移除', () => {
@@ -82,13 +83,12 @@ describe('v-permission 指令', () => {
   it('超管通配 * 全放行；模块通配 order:* 匹配前缀', () => {
     grantUser(['*'])
     let wrapper = mount(buildComponent())
-    expect(wrapper.findAll('button').length).toBe(4)
+    expect(wrapper.findAll('button').every((button) => button.isVisible())).toBe(true)
 
     setActivePinia(createPinia())
     grantUser(['order:*'])
     wrapper = mount(buildComponent())
-    const ids = wrapper.findAll('button').map((item) => item.attributes('id'))
-    expect(ids).toContain('order:fix')
-    expect(ids).toContain('order:read')
+    expect(wrapper.find('#order\\:fix').isVisible()).toBe(true)
+    expect(wrapper.find('#order\\:read').isVisible()).toBe(true)
   })
 })

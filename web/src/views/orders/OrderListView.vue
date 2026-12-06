@@ -40,6 +40,24 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="门店">
+          <el-select
+            v-model="filters.storeId"
+            :placeholder="filters.merchantId === null ? '请先选择商户' : '全部门店'"
+            :disabled="filters.merchantId === null"
+            :loading="storeLoading"
+            clearable
+            filterable
+            style="width: 190px"
+          >
+            <el-option
+              v-for="store in storeOptions"
+              :key="store.id"
+              :label="`${store.storeName}（${store.storeCode}）`"
+              :value="store.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="商户订单号">
           <el-input v-model="filters.outTradeNo" placeholder="支持模糊匹配" clearable style="width: 170px" />
         </el-form-item>
@@ -96,6 +114,9 @@
         <template #cell-merchantName="{ row }">
           <span class="text-ellipsis" :title="nameOf(row.merchantId)">{{ nameOf(row.merchantId) }}</span>
         </template>
+        <template #cell-store="{ row }">
+          <span class="text-ellipsis" :title="storeLabel(asOrder(row))">{{ storeLabel(asOrder(row)) }}</span>
+        </template>
         <template #cell-amount="{ row }">
           <AmountText :cents="row.amountCents" />
         </template>
@@ -131,8 +152,23 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="门店 ID">
-          <el-input v-model="createForm.storeId" placeholder="选填，数字 ID" />
+        <el-form-item label="门店">
+          <el-select
+            v-model="createForm.storeId"
+            :placeholder="createForm.merchantId === null ? '请先选择商户' : '选填，默认该商户第一家门店'"
+            :disabled="createForm.merchantId === null"
+            :loading="createStoreLoading"
+            clearable
+            filterable
+            style="width: 100%"
+          >
+            <el-option
+              v-for="store in createStoreOptions"
+              :key="store.id"
+              :label="`${store.storeName}（${store.storeCode}）`"
+              :value="store.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="金额（元）" prop="amountYuan">
           <el-input v-model="createForm.amountYuan" placeholder="如 12.34">
@@ -169,7 +205,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { FormInstance, FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
@@ -179,6 +215,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import VirtualTable from '@/components/VirtualTable.vue'
 import { useCursorPagination } from '@/composables/useCursorPagination'
 import { useMerchantOptions } from '@/composables/useMerchantOptions'
+import { useStoreOptions } from '@/composables/useStoreOptions'
 import { createOrder, listOrders } from '@/api/orders'
 import { ApiError } from '@/api/http'
 import type { OrderListQuery, OrderView, PayMethod } from '@/api/types'
@@ -197,20 +234,35 @@ const { merchants, ensureLoaded, nameOf } = useMerchantOptions()
 const filters = reactive<{
   status: string[]
   merchantId: number | null
+  storeId: number | null
   outTradeNo: string
   transactionId: string
   dateRange: [string, string] | null
 }>({
   status: [],
   merchantId: null,
+  storeId: null,
   outTradeNo: '',
   transactionId: '',
   dateRange: null,
 })
 
+/**
+ * 门店下拉依赖商户：先选商户才能选门店（后端 /stores 的 merchantId 必填）。
+ * 必须声明在 filters 之后：useStoreOptions 内部会立刻 watch(merchantId)，
+ * 提前声明会在模块求值阶段读到还没初始化的 filters（TDZ 报错）。
+ */
+const selectedMerchantId = computed<number | null>(() => filters.merchantId)
+const {
+  stores: storeOptions,
+  loading: storeLoading,
+  nameOf: storeNameOf,
+} = useStoreOptions(selectedMerchantId, true)
+
 const columns: VirtualColumn[] = [
   { key: 'outTradeNo', title: '商户订单号', width: 190, mono: true },
   { key: 'merchantName', title: '商户', minWidth: 160 },
+  { key: 'store', title: '门店', width: 150 },
   { key: 'amount', title: '订单金额', width: 125, align: 'right' },
   { key: 'paid', title: '实付', width: 115, align: 'right' },
   { key: 'status', title: '状态', width: 106 },
@@ -228,6 +280,7 @@ function buildQuery(): OrderListQuery {
   return {
     status: filters.status,
     merchantId: filters.merchantId ?? undefined,
+    storeId: filters.storeId ?? undefined,
     outTradeNo: filters.outTradeNo.trim(),
     transactionId: filters.transactionId.trim(),
     from: range.from,
@@ -253,6 +306,7 @@ function reload(): void {
 function resetFilters(): void {
   filters.status = []
   filters.merchantId = null
+  filters.storeId = null
   filters.outTradeNo = ''
   filters.transactionId = ''
   filters.dateRange = null
@@ -268,6 +322,7 @@ function onExport(): void {
     '商户订单号',
     '微信订单号',
     '商户ID',
+    '门店',
     '门店ID',
     '订单金额(分)',
     '实付(分)',
@@ -282,6 +337,7 @@ function onExport(): void {
     row.outTradeNo,
     row.transactionId ?? '',
     row.merchantId,
+    storeLabel(row),
     row.storeId ?? '',
     centsToDecimalString(row.amountCents),
     centsToDecimalString(row.paidAmountCents),
@@ -302,7 +358,7 @@ const createLoading = ref(false)
 const createFormRef = ref<FormInstance>()
 const createForm = reactive({
   merchantId: null as number | null,
-  storeId: '',
+  storeId: null as number | null,
   amountYuan: '',
   payMethod: 'NATIVE' as PayMethod,
   payerOpenId: '',
@@ -339,9 +395,19 @@ const createRules: FormRules<typeof createForm> = {
   ],
 }
 
+const createMerchantId = computed<number | null>(() => createForm.merchantId)
+const { stores: createStoreOptions, loading: createStoreLoading } = useStoreOptions(createMerchantId)
+/** 换商户后原来选的门店不属于新商户，清掉 */
+watch(
+  () => createForm.merchantId,
+  () => {
+    createForm.storeId = null
+  },
+)
+
 function openCreateDialog(): void {
   createForm.merchantId = null
-  createForm.storeId = ''
+  createForm.storeId = null
   createForm.amountYuan = ''
   createForm.payMethod = 'NATIVE'
   createForm.payerOpenId = ''
@@ -360,10 +426,9 @@ async function submitCreate(): Promise<void> {
   }
   createLoading.value = true
   try {
-    const storeId = createForm.storeId.trim() === '' ? undefined : Number(createForm.storeId)
     const prepay = await createOrder({
       merchantId: createForm.merchantId,
-      storeId: Number.isFinite(storeId) ? storeId : undefined,
+      storeId: createForm.storeId ?? undefined,
       amountCents,
       payMethod: createForm.payMethod,
       description: createForm.description.trim() || undefined,
@@ -380,13 +445,38 @@ async function submitCreate(): Promise<void> {
   }
 }
 
+/** 换商户时门店选择失效，必须清空（否则会筛出空结果） */
+watch(
+  () => filters.merchantId,
+  () => {
+    filters.storeId = null
+  },
+)
+
 /** 筛选条件变化时清空游标重新拉，避免游标与条件不匹配 */
 watch(
-  () => [filters.merchantId, filters.status.length],
+  () => [filters.merchantId, filters.storeId, filters.status.length],
   () => {
     if (nextCursor.value !== null) void loadFirstPage()
   },
 )
+
+/**
+ * 门店展示：筛了商户时用该商户的门店字典显示名称；
+ * 未筛商户（跨商户结果集）时只能显示 #id，避免为此打 N 次 /stores。
+ */
+function storeLabel(row: OrderView): string {
+  if (row.storeId === null || row.storeId === undefined) return '—'
+  if (filters.merchantId !== null && row.merchantId === filters.merchantId) {
+    return storeNameOf(row.storeId)
+  }
+  return `#${row.storeId}`
+}
+
+/** el-table 插槽 row 是 Element Plus 的 DefaultRow，这里集中收窄一次 */
+function asOrder(row: unknown): OrderView {
+  return row as OrderView
+}
 
 onMounted(async () => {
   await ensureLoaded()

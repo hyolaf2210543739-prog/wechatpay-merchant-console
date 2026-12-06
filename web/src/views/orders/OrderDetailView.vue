@@ -104,8 +104,14 @@
             <el-descriptions-item label="渠道 / 支付方式">
               {{ order.channel }} / {{ labelOf('payMethod', order.payMethod) }}
             </el-descriptions-item>
-            <el-descriptions-item label="门店 ID">
-              <span class="mono">{{ order.storeId ?? '—' }}</span>
+            <el-descriptions-item label="门店">
+              <template v-if="order.storeId">
+                {{ storeNameOf(order.storeId) }}
+                <span class="text-secondary" style="margin-left: 6px">
+                  {{ storeCodeOf(order.storeId) ? `（${storeCodeOf(order.storeId)}）` : '' }}#{{ order.storeId }}
+                </span>
+              </template>
+              <span v-else class="text-secondary">未归属门店</span>
             </el-descriptions-item>
             <el-descriptions-item label="AppID">
               <span class="mono">{{ order.appId ?? '—' }}</span>
@@ -246,6 +252,7 @@ import AmountText from '@/components/AmountText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import DataSourceBadge from '@/components/DataSourceBadge.vue'
 import { useMerchantOptions } from '@/composables/useMerchantOptions'
+import { useStoreOptions } from '@/composables/useStoreOptions'
 import { closeOrder, getOrderDetail, queryOrder, reprepayOrder } from '@/api/orders'
 import { createRefund } from '@/api/refunds'
 import { ApiError } from '@/api/http'
@@ -265,6 +272,17 @@ const querying = ref(false)
 const reprepaying = ref(false)
 
 const outTradeNo = computed(() => String(route.params.outTradeNo ?? ''))
+
+/**
+ * 门店字典：订单只存 storeId，展示名称要靠该商户的门店列表。
+ * includeDisabled=true —— 历史订单可能指向已停用门店，停用不等于查不到。
+ */
+const orderMerchantId = computed<number | null>(() => order.value?.merchantId ?? null)
+const { stores: storeOptions, nameOf: storeNameOf } = useStoreOptions(orderMerchantId, true)
+
+function storeCodeOf(storeId: number): string {
+  return storeOptions.value.find((store) => store.id === storeId)?.storeCode ?? ''
+}
 
 /** 单笔超过 5000 元（500000 分）需双人复核 */
 const APPROVAL_THRESHOLD_CENTS = 500000

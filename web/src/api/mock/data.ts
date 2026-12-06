@@ -30,6 +30,7 @@ import type {
   RefundStatus,
   RefundView,
   RoleView,
+  StoreStatus,
   UserView,
 } from '../types'
 
@@ -153,9 +154,16 @@ export const ROLE_DEFINITIONS: RoleView[] = [
 /* 实体                                                                */
 /* ------------------------------------------------------------------ */
 
+/** 门店聚合（对齐后端 StoreView；mock 里也用于订单归属） */
 export interface StoreRecord {
   id: number
-  name: string
+  merchantId: number
+  storeCode: string
+  storeName: string
+  status: StoreStatus
+  version: number
+  createdAt: string
+  updatedAt: string
 }
 
 export interface MerchantRecord {
@@ -229,6 +237,8 @@ export interface UserRecord extends UserView {
 
 export interface MockDb {
   merchants: MerchantRecord[]
+  /** 与 merchants[].stores 是同一批对象引用，便于 /stores 直接按 merchantId 过滤 */
+  stores: StoreRecord[]
   orders: OrderRecord[]
   refunds: RefundView[]
   certs: CertRecord[]
@@ -276,7 +286,20 @@ const ORDER_SOURCE_LABELS: Record<OrderSource, string> = {
 function buildMerchants(): MerchantRecord[] {
   return MERCHANT_SEEDS.map((seed, index) => {
     const id = index + 1
-    const stores = seed.stores.map((name, storeIndex) => ({ id: id * 10 + storeIndex + 1, name }))
+    const stores: StoreRecord[] = seed.stores.map((storeName, storeIndex) => {
+      const createdAt = isoDaysAgo(randInt(20, 200), 2, 0)
+      return {
+        id: id * 10 + storeIndex + 1,
+        merchantId: id,
+        storeCode: `STORE${String(id).padStart(2, '0')}${String(storeIndex + 1).padStart(2, '0')}`,
+        storeName,
+        // 让「已停用商户」下的门店也有一条停用的，便于演示 includeDisabled
+        status: seed.status === 'DISABLED' && storeIndex === 0 ? 'DISABLED' : 'ACTIVE',
+        version: 1,
+        createdAt,
+        updatedAt: createdAt,
+      }
+    })
     return {
       id,
       merchantNo: `19000${String(id).padStart(5, '0')}`,
@@ -818,6 +841,8 @@ export function getDb(): MockDb {
 
   cachedDb = {
     merchants,
+    // 与 merchants[].stores 共享同一批对象引用，改名/停用后两边同时生效
+    stores: merchants.flatMap((merchant) => merchant.stores),
     orders,
     refunds,
     certs,

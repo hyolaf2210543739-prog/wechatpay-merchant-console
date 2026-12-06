@@ -6,7 +6,9 @@
  * - 分页统一游标 `{items, nextCursor}`；`merchants` / `users` / `roles` 等返回**纯数组**；
  * - 金额一律整数「分」（`long` → number），字段名以 `Cents` 结尾；
  * - 时间一律 ISO-8601 Instant（UTC）；报表日期用 `YYYY-MM-DD`；
- * - `refundRate` / `feeRatePercent` 是后端格式化好的**百分比字符串**（如 `"1.23%"`）。
+ * - `refundRate` / `feeRatePercent` 是后端格式化好的**百分比字符串**（如 `"1.23%"`）；
+ * - 后端 Jackson 配置 `default-property-inclusion: non_null`，**null 字段会被整个省略**
+ *   （不是 `null`），所以可能为空的可选结构用 `?:` 声明，读的时候按 `undefined` 处理。
  */
 
 /* ------------------------------------------------------------------ */
@@ -191,6 +193,46 @@ export interface SecretsStatus {
 }
 
 /* ------------------------------------------------------------------ */
+/* 门店                                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 门店状态。门店**不能删除**（历史订单引用 store_id），只能停用。
+ */
+export type StoreStatus = 'ACTIVE' | 'DISABLED'
+
+/** GET /stores 的元素；POST/PATCH 也返回同一结构（回读后的聚合） */
+export interface StoreView {
+  id: number
+  merchantId: number
+  /** 业务侧对外的门店标识，创建后不可修改；6~32 位 [A-Za-z0-9_-] */
+  storeCode: string
+  storeName: string
+  status: StoreStatus
+  /** 乐观锁版本号，每次改名/启停用 +1（并发冲突时后端返回 10005） */
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateStorePayload {
+  merchantId: number
+  storeCode: string
+  storeName: string
+}
+
+/** 至少给一个字段；storeCode 不可改 */
+export interface UpdateStorePayload {
+  storeName?: string
+  status?: StoreStatus
+}
+
+/** 门店编码规则（与后端 Store.CODE_PATTERN 一致） */
+export const STORE_CODE_PATTERN = /^[A-Za-z0-9_-]{6,32}$/
+/** 门店名称上限（与 DDL VARCHAR(64) 一致） */
+export const STORE_NAME_MAX_LENGTH = 64
+
+/* ------------------------------------------------------------------ */
 /* 订单                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -234,7 +276,8 @@ export interface OrderView {
   id: number
   outTradeNo: string
   merchantId: number
-  storeId: number | null
+  /** 未指定门店时后端会整个省略该字段（non_null） */
+  storeId?: number | null
   appId: string | null
   subAppId: string | null
   channel: string
@@ -462,7 +505,7 @@ export interface DailyRow {
   statDate: string
   /** 后端返回字符串 */
   merchantId: string
-  storeId: number | null
+  storeId?: number | null
   transactionAmountCents: number
   refundAmountCents: number
   feeAmountCents: number

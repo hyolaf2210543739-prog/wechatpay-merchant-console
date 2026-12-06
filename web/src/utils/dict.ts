@@ -10,6 +10,7 @@
  * - CertStatus：ACTIVE/ROTATING/EXPIRED/RETIRED
  * - BillType：TRADE/REFUND/FUND
  * - 差异状态：OPEN/HANDLED/IGNORED
+ * - 门店状态：ACTIVE/DISABLED
  */
 export type TagEffect = 'primary' | 'success' | 'info' | 'warning' | 'danger'
 
@@ -38,6 +39,7 @@ export type DictKind =
   | 'dataScope'
   | 'handleAction'
   | 'auditResult'
+  | 'storeStatus'
 
 export const DICTS: Record<DictKind, Record<string, DictEntry>> = {
   orderStatus: {
@@ -146,6 +148,10 @@ export const DICTS: Record<DictKind, Record<string, DictEntry>> = {
   auditResult: {
     SUCCESS: { label: '成功', effect: 'success' },
     FAILED: { label: '失败', effect: 'danger', alert: true },
+  },
+  storeStatus: {
+    ACTIVE: { label: '启用中', effect: 'success' },
+    DISABLED: { label: '已停用', effect: 'info' },
   },
 }
 

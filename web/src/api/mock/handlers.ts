@@ -16,6 +16,7 @@ import {
   type DiffRecord,
   type MockDb,
   type OrderRecord,
+  type StoreRecord,
   type UserRecord,
 } from './data'
 import type {
@@ -37,6 +38,7 @@ import type {
   ReconcileRunResult,
   RefundView,
   RoleView,
+  StoreView,
   TokenPair,
   UserView,
 } from '../types'
@@ -1014,6 +1016,135 @@ const merchantSecretsStatus: Handler = (req) => {
 }
 
 /* ------------------------------------------------------------------ */
+/* 门店 handler                                                        */
+/* ------------------------------------------------------------------ */
+
+/** 门店编码规则与后端 Store.CODE_PATTERN 一致 */
+const STORE_CODE_PATTERN = /^[A-Za-z0-9_-]{6,32}$/
+/** 门店名称上限与 DDL VARCHAR(64) 一致 */
+const STORE_NAME_MAX_LENGTH = 64
+
+function toStoreView(store: StoreRecord): StoreView {
+  return {
+    id: store.id,
+    merchantId: store.merchantId,
+    storeCode: store.storeCode,
+    storeName: store.storeName,
+    status: store.status,
+    version: store.version,
+    createdAt: store.createdAt,
+    updatedAt: store.updatedAt,
+  }
+}
+
+function nextStoreId(): number {
+  const db = getDb()
+  return db.stores.reduce((max, store) => Math.max(max, store.id), 0) + 1
+}
+
+const listStores: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const merchantIdRaw = req.query.merchantId
+  // 后端 merchantId 必填：缺失即 400/10001
+  if (!merchantIdRaw) return fail('10001', req, 'merchantId 必填')
+  const merchantId = Number(merchantIdRaw)
+  if (!Number.isFinite(merchantId)) return fail('10001', req, 'merchantId 必须是数字')
+  // 越权先拦（后端也是先 scope.requireMerchantAccess）
+  if (!withinScope(actor, merchantId)) return fail('70002', req)
+  if (!db.merchants.some((merchant) => merchant.id === merchantId)) {
+    return fail('20001', req)
+  }
+
+  const includeDisabled = req.query.includeDisabled === 'true'
+  const limitRaw = Number(req.query.limit ?? 100)
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(1, Math.trunc(limitRaw)), 100) : 100
+
+  const items = db.stores
+    .filter((store) => store.merchantId === merchantId)
+    .filter((store) => (includeDisabled ? true : store.status === 'ACTIVE'))
+    .sort((a, b) => a.id - b.id)
+    .slice(0, limit)
+    .map(toStoreView)
+
+  return ok(items, req)
+}
+
+const createStore: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const merchantId = num(req.body, 'merchantId')
+  const storeCode = str(req.body, 'storeCode').trim()
+  const storeName = str(req.body, 'storeName').trim()
+
+  if (merchantId === null || !storeCode || !storeName) return fail('10001', req)
+  if (!withinScope(actor, merchantId)) return fail('70002', req)
+
+  const merchant = db.merchants.find((item) => item.id === merchantId)
+  if (!merchant) return fail('20001', req, `商户不存在: ${merchantId}`)
+  if (!STORE_CODE_PATTERN.test(storeCode)) {
+    return fail('10001', req, '门店编码需为 6~32 位字母、数字、下划线或中划线')
+  }
+  if (storeName.length > STORE_NAME_MAX_LENGTH) {
+    return fail('10001', req, `门店名称不能超过 ${STORE_NAME_MAX_LENGTH} 个字符`)
+  }
+  if (db.stores.some((store) => store.merchantId === merchantId && store.storeCode === storeCode)) {
+    return fail('10001', req, `门店编码已存在: ${storeCode}`)
+  }
+
+  const now = new Date().toISOString()
+  const store: StoreRecord = {
+    id: nextStoreId(),
+    merchantId,
+    storeCode,
+    storeName,
+    status: 'ACTIVE',
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+  // merchant.stores 与 db.stores 共享同一批对象引用，两处都要挂上
+  db.stores.push(store)
+  merchant.stores.push(store)
+  merchant.updatedAt = now
+
+  return ok(toStoreView(store), req)
+}
+
+const updateStore: Handler = (req) => {
+  const db = getDb()
+  const actor = resolveActor(req)
+  const store = db.stores.find((item) => item.id === Number(req.params.id))
+  if (!store) return fail('10006', req, '门店不存在')
+  if (!withinScope(actor, store.merchantId)) return fail('70002', req)
+
+  const hasName = 'storeName' in req.body
+  const hasStatus = 'status' in req.body
+  if (!hasName && !hasStatus) return fail('10001', req, '至少提供 storeName 或 status')
+
+  if (hasName) {
+    const storeName = str(req.body, 'storeName').trim()
+    if (!storeName) return fail('10001', req, '门店名称不能为空')
+    if (storeName.length > STORE_NAME_MAX_LENGTH) {
+      return fail('10001', req, `门店名称不能超过 ${STORE_NAME_MAX_LENGTH} 个字符`)
+    }
+    store.storeName = storeName
+  }
+  if (hasStatus) {
+    const status = str(req.body, 'status')
+    if (status !== 'ACTIVE' && status !== 'DISABLED') {
+      return fail('10001', req, 'status 只能是 ACTIVE 或 DISABLED')
+    }
+    store.status = status
+  }
+
+  // 与后端乐观锁一致：每次成功修改 version +1
+  store.version += 1
+  store.updatedAt = new Date().toISOString()
+  return ok(toStoreView(store), req)
+}
+
+/* ------------------------------------------------------------------ */
 /* 对账 handler                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1733,6 +1864,11 @@ export const ROUTES: RouteDef[] = [
   { method: 'POST', pattern: '/merchants/:id/api-v3-key', handler: setMerchantSecret('apiV3Key'), permission: 'cert:manage' },
   { method: 'POST', pattern: '/merchants/:id/app-secret', handler: setMerchantSecret('appSecret'), permission: 'cert:manage' },
   { method: 'GET', pattern: '/merchants/:id/secrets/status', handler: merchantSecretsStatus, permission: 'cert:manage' },
+
+  // ---- 门店（挂在商户维度下，无独立一级菜单）----
+  { method: 'GET', pattern: '/stores', handler: listStores, permission: 'merchant:read' },
+  { method: 'POST', pattern: '/stores', handler: createStore, permission: 'merchant:manage' },
+  { method: 'PATCH', pattern: '/stores/:id', handler: updateStore, permission: 'merchant:manage' },
 
   // ---- 对账 ----
   { method: 'GET', pattern: '/reconcile/batches', handler: listBatches, permission: 'reconcile:read' },

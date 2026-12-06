@@ -80,6 +80,88 @@
         </div>
       </section>
 
+      <!-- 门店（数据权限与业绩归属的最小维度） -->
+      <section v-if="canReadStores" class="card">
+        <div class="card__title">
+          门店
+          <small>门店不能删除，只能停用；停用后历史订单仍可查询与对账</small>
+        </div>
+        <div class="toolbar">
+          <div class="toolbar__left">
+            <span class="text-secondary">{{ activeStoreCount }} / {{ stores.length }} 家启用</span>
+            <el-checkbox v-model="includeDisabled" size="small" @change="loadStores">显示已停用</el-checkbox>
+          </div>
+          <div class="toolbar__right">
+            <el-button
+              v-permission="'merchant:manage'"
+              type="primary"
+              size="small"
+              @click="openCreateStore"
+            >
+              <AppIcon name="plus" :size="14" style="margin-right: 4px" />新建门店
+            </el-button>
+            <el-button size="small" :loading="storeLoading" @click="loadStores">刷新</el-button>
+          </div>
+        </div>
+
+        <el-table v-loading="storeLoading" :data="stores" size="small" row-key="id" style="margin-top: 12px">
+          <el-table-column label="门店编码" width="160">
+            <template #default="{ row }"><span class="mono">{{ row.storeCode }}</span></template>
+          </el-table-column>
+          <el-table-column prop="storeName" label="门店名称" min-width="180" show-overflow-tooltip />
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }"><StatusTag kind="storeStatus" :status="row.status" /></template>
+          </el-table-column>
+          <el-table-column label="版本" width="80" align="right" class-name="num-cell">
+            <template #default="{ row }">{{ row.version }}</template>
+          </el-table-column>
+          <el-table-column label="最近更新" width="170">
+            <template #default="{ row }">
+              <span class="text-secondary">{{ formatDateTime(row.updatedAt) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="160" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                v-permission="'merchant:manage'"
+                link
+                type="primary"
+                size="small"
+                @click="openRenameStore(asStore(row))"
+              >
+                改名
+              </el-button>
+              <el-button
+                v-if="row.status === 'ACTIVE'"
+                v-permission="'merchant:manage'"
+                link
+                type="danger"
+                size="small"
+                @click="openDisableStore(asStore(row))"
+              >
+                停用
+              </el-button>
+              <el-button
+                v-else
+                v-permission="'merchant:manage'"
+                link
+                type="success"
+                size="small"
+                @click="onEnableStore(asStore(row))"
+              >
+                启用
+              </el-button>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <EmptyState description="该商户还没有门店，新建后订单才能归属到门店维度" />
+          </template>
+        </el-table>
+        <p class="text-secondary store-hint">
+          门店编码创建后不可修改：它是小程序多门店切换与对账单按门店筛选的业务标识。
+        </p>
+      </section>
+
       <!-- 商户密钥（APIv3 / AppSecret） -->
       <section class="card">
         <div class="card__title">
@@ -327,6 +409,47 @@
       </template>
     </el-dialog>
 
+    <!-- 新建门店 -->
+    <el-dialog v-model="storeCreateVisible" title="新建门店" width="500px" :close-on-click-modal="false">
+      <el-form ref="storeFormRef" :model="storeForm" :rules="storeRules" label-width="96px">
+        <el-form-item label="门店编码" prop="storeCode">
+          <el-input v-model="storeForm.storeCode" placeholder="6~32 位字母、数字、下划线或中划线" />
+          <div class="text-secondary" style="font-size: 12px">
+            创建后不可修改，建议与线下门店编号一致，如 STORE_WJ_001
+          </div>
+        </el-form-item>
+        <el-form-item label="门店名称" prop="storeName">
+          <el-input v-model="storeForm.storeName" maxlength="64" show-word-limit placeholder="如 望京SOHO店" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="storeCreateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="storeSaving" @click="submitCreateStore">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 门店改名 -->
+    <el-dialog v-model="storeRenameVisible" title="门店改名" width="460px" :close-on-click-modal="false">
+      <el-form label-width="96px">
+        <el-form-item label="门店编码">
+          <span class="mono">{{ storeRenameTarget?.storeCode }}</span>
+        </el-form-item>
+        <el-form-item label="新名称" required>
+          <el-input v-model="storeRenameInput" maxlength="64" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="改名会让 version +1；若他人同时修改，后端返回 10005「请重试」。"
+      />
+      <template #footer>
+        <el-button @click="storeRenameVisible = false">取消</el-button>
+        <el-button type="primary" :loading="storeSaving" @click="submitRenameStore">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 设置密钥 -->
     <el-dialog v-model="secretVisible" :title="secretKind === 'apiV3Key' ? '设置 APIv3 密钥' : '设置 AppSecret'" width="480px" :close-on-click-modal="false">
       <el-form label-width="90px">
@@ -371,12 +494,22 @@ import {
   setAppSecret,
   updateMerchant,
 } from '@/api/merchants'
+import { createStore, listStores, updateStore } from '@/api/stores'
 import { ApiError } from '@/api/http'
-import type { CertView, MerchantView, PlatformCertView, SecretsStatus } from '@/api/types'
+import { useAuthStore } from '@/stores/auth'
+import { validateStoreCode, validateStoreName } from '@/utils/store'
+import {
+  type CertView,
+  type MerchantView,
+  type PlatformCertView,
+  type SecretsStatus,
+  type StoreView,
+} from '@/api/types'
 import { dictOf, labelOf } from '@/utils/dict'
 import { daysUntil, formatDateTime } from '@/utils/datetime'
 
 const route = useRoute()
+const auth = useAuthStore()
 const merchantId = computed(() => Number(route.params.id ?? 0))
 
 const merchant = ref<MerchantView | null>(null)
@@ -388,6 +521,158 @@ const certLoading = ref(false)
 const refreshing = ref(false)
 const errorMessage = ref('')
 const includeRetired = ref(false)
+
+/* ---- 门店 ---- */
+/** 无 merchant:read 时整个门店区块不可见（后端也会 403） */
+const canReadStores = computed(() => auth.hasPermission('merchant:read'))
+const stores = ref<StoreView[]>([])
+const storeLoading = ref(false)
+const includeDisabled = ref(false)
+const storeSaving = ref(false)
+const activeStoreCount = computed(() => stores.value.filter((store) => store.status === 'ACTIVE').length)
+
+/**
+ * el-table 插槽的 row 是 Element Plus 的 `DefaultRow`（Record<PropertyKey, any>），
+ * 这里集中做一次显式收窄，业务函数仍然只接受 StoreView，模板里不散落 as。
+ */
+function asStore(row: unknown): StoreView {
+  return row as StoreView
+}
+
+async function loadStores(): Promise<void> {
+  if (!canReadStores.value) return
+  storeLoading.value = true
+  try {
+    stores.value = await listStores({
+      merchantId: merchantId.value,
+      includeDisabled: includeDisabled.value,
+    })
+  } catch (error) {
+    // 数据范围外（70002）时后端直接 403，这里只提示、不阻断页面其余部分
+    ElMessage.error(error instanceof ApiError ? error.message : '加载门店失败')
+    stores.value = []
+  } finally {
+    storeLoading.value = false
+  }
+}
+
+const storeCreateVisible = ref(false)
+const storeFormRef = ref<FormInstance>()
+const storeForm = reactive({ storeCode: '', storeName: '' })
+
+const storeRules: FormRules<typeof storeForm> = {
+  storeCode: [
+    { required: true, message: '请输入门店编码', trigger: 'blur' },
+    {
+      validator: (_rule, value: string, callback) => {
+        const error = validateStoreCode(value)
+        if (error) callback(new Error(error))
+        else callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+  storeName: [
+    { required: true, message: '请输入门店名称', trigger: 'blur' },
+    {
+      validator: (_rule, value: string, callback) => {
+        const error = validateStoreName(value)
+        if (error) callback(new Error(error))
+        else callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
+
+function openCreateStore(): void {
+  storeForm.storeCode = ''
+  storeForm.storeName = ''
+  storeCreateVisible.value = true
+}
+
+async function submitCreateStore(): Promise<void> {
+  const valid = await storeFormRef.value?.validate().catch(() => false)
+  if (!valid) return
+  storeSaving.value = true
+  try {
+    await createStore({
+      merchantId: merchantId.value,
+      storeCode: storeForm.storeCode.trim(),
+      storeName: storeForm.storeName.trim(),
+    })
+    ElMessage.success('门店已创建')
+    storeCreateVisible.value = false
+    includeDisabled.value = false
+    await loadStores()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '创建门店失败')
+  } finally {
+    storeSaving.value = false
+  }
+}
+
+const storeRenameVisible = ref(false)
+const storeRenameInput = ref('')
+const storeRenameTarget = ref<StoreView | null>(null)
+
+function openRenameStore(store: StoreView): void {
+  storeRenameTarget.value = store
+  storeRenameInput.value = store.storeName
+  storeRenameVisible.value = true
+}
+
+async function submitRenameStore(): Promise<void> {
+  if (!storeRenameTarget.value) return
+  const storeName = storeRenameInput.value.trim()
+  const nameError = validateStoreName(storeName)
+  if (nameError) {
+    ElMessage.warning(nameError)
+    return
+  }
+  storeSaving.value = true
+  try {
+    await updateStore(storeRenameTarget.value.id, { storeName })
+    ElMessage.success('门店已改名')
+    storeRenameVisible.value = false
+    await loadStores()
+  } catch (error) {
+    // 并发改名会返回 10005，提示"请重试"
+    ElMessage.error(error instanceof ApiError ? error.message : '改名失败，请重试')
+  } finally {
+    storeSaving.value = false
+  }
+}
+
+/** 停用门店：二次确认，并明确告知历史订单仍可查 */
+async function openDisableStore(store: StoreView): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确认停用门店「${store.storeName}」？停用后该门店不能再发起新订单，但历史订单、退款与对账单仍可正常查询。`,
+      '停用门店',
+      { confirmButtonText: '确认停用', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await updateStore(store.id, { status: 'DISABLED' })
+    ElMessage.success('门店已停用')
+    await loadStores()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '停用门店失败')
+  }
+}
+
+async function onEnableStore(store: StoreView): Promise<void> {
+  try {
+    await updateStore(store.id, { status: 'ACTIVE' })
+    ElMessage.success('门店已启用')
+    await loadStores()
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '启用门店失败')
+  }
+}
 
 function expiringSoon(notAfter: string): boolean {
   const days = daysUntil(notAfter)
@@ -658,7 +943,7 @@ async function submitSecret(): Promise<void> {
 
 onMounted(async () => {
   await loadMerchant()
-  await Promise.all([loadCerts(), loadPlatformCerts(), loadSecrets()])
+  await Promise.all([loadCerts(), loadPlatformCerts(), loadSecrets(), loadStores()])
 })
 </script>
 
@@ -701,6 +986,17 @@ onMounted(async () => {
 
 .toolbar {
   margin-bottom: 4px;
+}
+
+.toolbar__left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.store-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
 }
 
 @media (max-width: 1000px) {

@@ -3,7 +3,7 @@
 > 多商户号、证书、订单、退款与对账，收进一个可追溯的中后台。
 
 本目录是 [微信支付多商户管理后台](../../README.md) 的**管理端前端**，基于 Vue 3.5 + TypeScript + Vite 7 + Element Plus。
-UI 全中文，内置 Mock 数据（**57 个接口，字段与后端 record 逐字对齐**），不启动后端也能跑起来看全部页面。
+UI 全中文，内置 Mock 数据（**60 个接口，字段与后端 record 逐字对齐**），不启动后端也能跑起来看全部页面。
 
 ---
 
@@ -54,7 +54,7 @@ VITE_USE_MOCK=true pnpm dev        # 打开 http://127.0.0.1:5173
 | `/change-password` | 修改密码（`mustChangePassword=true` 时**唯一可达页**） | 公开（需登录态） | — |
 | `/` | 仪表盘：今日指标 + 30 天趋势 + 商户 Top5 + 待办告警 | `report:read` | — |
 | `/merchants` | 商户列表（纯数组，limit ≤ 100） | `merchant:read` | 新增/改费率/启停用 `merchant:manage` |
-| `/merchants/:id` | 商户详情：费率、启停用、`sub_appid`、**APIv3 密钥 / AppSecret 配置状态**、商户证书、平台证书刷新 | `merchant:read` | 商户维护 `merchant:manage`、证书与密钥 `cert:manage` |
+| `/merchants/:id` | 商户详情：费率、启停用、`sub_appid`、**门店列表**、APIv3 密钥 / AppSecret 配置状态、商户证书、平台证书刷新 | `merchant:read` | 商户维护与门店增改 `merchant:manage`、证书与密钥 `cert:manage` |
 | `/orders` | 订单列表（游标分页 + 虚拟滚动 + 多状态筛选） | `order:read` | 创建/关单/重发起 `order:fix`、导出 `data:export` |
 | `/orders/:outTradeNo` | 订单详情：金额拆解、状态时间线（含来源）、关联退款、查单/关单/重发起/发起退款 | `order:read` | 关单/重发起 `order:fix`、查单 `order:read`、退款 `refund:create` |
 | `/refunds` | 退款列表 + 复核弹窗（大额双人复核、禁止自审） | `order:read` | 复核 `refund:approve`、查退款 `refund:create` |
@@ -74,6 +74,24 @@ VITE_USE_MOCK=true pnpm dev        # 打开 http://127.0.0.1:5173
 `user:manage` `role:manage` `audit:read` `config:manage`。
 
 ---
+
+## 门店（store）
+
+门店挂在商户下面，**不单开一级菜单**（避免菜单膨胀）：入口在 `/merchants/:id` 的「门店」卡片。
+
+| 能力 | 接口 | 权限点 |
+|---|---|---|
+| 门店列表（含停用开关） | `GET /stores?merchantId=&includeDisabled=&limit=` → **纯数组** | `merchant:read` |
+| 新建门店 | `POST /stores {merchantId, storeCode, storeName}` → 回读后的 `StoreView` | `merchant:manage` |
+| 改名 / 启停用 | `PATCH /stores/{id} {storeName?, status?}` | `merchant:manage` |
+
+约束（前端与后端同源）：
+
+- `storeCode` 6~32 位 `[A-Za-z0-9_-]`，同商户内唯一，**创建后不可修改**（它是小程序多门店切换与对账单筛选的业务标识）；前端校验规则在 `utils/store.ts`，与后端 `Store.CODE_PATTERN` 一致。
+- 门店**不能删除**，只能停用：历史订单引用了 `store_id`。停用会二次确认并提示「历史订单仍可查询与对账」。
+- 每次改名/启停用 `version + 1`（乐观锁）；并发修改后端返回 `10005`，前端提示「请重试」。
+- 越权访问他商户的门店返回 `70002`（403）；门店不存在 `10006`；编码重复/缺 `merchantId` 都是 `10001`。
+- 订单列表的门店下拉**依赖已选商户**（`/stores` 的 `merchantId` 必填）；未选商户时禁用并提示「请先选择商户」。订单详情展示门店名 + 编码，且用 `includeDisabled=true` 拉取，保证历史订单指向已停用门店时仍能显示名称。
 
 ## 认证与会话的关键行为
 
@@ -120,7 +138,7 @@ web/
 │   │   ├── http.ts            # 令牌注入、trace_id、解包、错误码映射、401 单飞、10008/10009 特判
 │   │   ├── types.ts           # 后端 record 的逐字段 TS 映射
 │   │   ├── auth|orders|refunds|merchants|reconcile|reports|users|audit|system.ts
-│   │   └── mock/              # 假数据生成 + 57 条路由 + axios adapter（含权限与数据范围）
+│   │   └── mock/              # 假数据生成 + 60 条路由 + axios adapter（含权限与数据范围）
 │   ├── router/                # routes.ts（权限码）、guard.ts（纯函数，含强制改密分支）
 │   ├── stores/                # auth（内存令牌、权限、mustChangePassword）、app
 │   ├── directives/            # v-permission（支持 * 与 order:* 通配、.disable 置灰）
@@ -129,7 +147,7 @@ web/
 │   ├── views/                 # 各业务页面（全部懒加载）
 │   ├── utils/                 # money、datetime、dict（枚举字典）、errorCode、download、echarts
 │   └── styles/index.css       # 主题变量微调 + 中后台布局
-└── tests/                     # 10 个测试文件 / 91 条用例
+└── tests/                     # 12 个测试文件 / 113 条用例
 ```
 
 ---
@@ -152,7 +170,7 @@ cp .env.example .env.local
 |---|---|
 | `pnpm dev` | 开发服务器（127.0.0.1:5173，`/api` 代理到 8080） |
 | `pnpm run build` | `vue-tsc --noEmit` 类型检查 + `vite build` |
-| `pnpm run test` | Vitest 跑 10 个文件 / 91 条用例 |
+| `pnpm run test` | Vitest 跑 12 个文件 / 113 条用例 |
 | `pnpm run typecheck` | 只做类型检查 |
 | `pnpm run preview` | 预览构建产物（4173） |
 
@@ -178,7 +196,8 @@ $NODE $PNPM install && $NODE $PNPM run build && $NODE $PNPM run test
 | `tests/http.spec.ts` | 解包、错误映射、**并发 10002 只刷新一次**、刷新失败清会话、**10009 不刷新**、**10008 不清会话**、三种认证码文案互不相同 |
 | `tests/router-guard.spec.ts` | 未登录跳登录、缺权限跳 403、已登录回首页、**必须改密时强制跳改密页** |
 | `tests/views.spec.ts` | 登录页/403/404 渲染、主框架菜单按权限过滤 |
-| `tests/mock.spec.ts` | **57 个接口契约全覆盖** + 权限点校验（10003）+ 数据范围过滤 + 差异动作白名单 + 报表口径自洽 |
+| `tests/mock.spec.ts` | **契约全覆盖**（认证/订单/退款/商户证书/对账/报表/用户角色/审计/系统）+ 权限点校验（10003）+ 数据范围过滤 + 差异动作白名单 + 报表口径自洽 |
+| `tests/stores.spec.ts` | 门店三条链路：storeCode 校验、`/stores` 契约（merchantId 必填 / 70002 越权 / 10001 重复编码 / 10006 不存在 / version 递增）、商户详情页门店区块渲染 + 非法编码拦截提交 + 停用二次确认发 PATCH |
 | `tests/app-smoke.spec.ts` | 用真实路由表 + 真实 Mock 把 15 个路由页面全部挂载一遍（集成冒烟） |
 
 ---
