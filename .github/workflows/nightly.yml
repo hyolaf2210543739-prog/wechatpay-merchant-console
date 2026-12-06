@@ -37,9 +37,16 @@ jobs:
           java-version: '17'
           cache: maven
 
+      - name: Build modules (for dependency resolution)
+        working-directory: server
+        run: |
+          set -euo pipefail
+          rm -f /tmp/deps.txt
+          mvn -B -ntp -q install -DskipTests -Djacoco.skip=true -Dcheckstyle.skip=true
+
       - name: Resolve dependency list
         working-directory: server
-        run: mvn -B -ntp -q dependency:list -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
+        run: mvn -B -ntp -q dependency:list -DappendOutput=true -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
 
       # 夜间只报告不阻断（周末集中升级）；阻断规则在 CI 的 dependency-scan 里
       - name: OSV full report

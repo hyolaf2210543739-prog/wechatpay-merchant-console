@@ -163,9 +163,18 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: maven
 
+      # 先把模块装进本地仓库：reactor 内的 dependency:list 需要 inter-module 构件可解析，
+      # 否则在干净 runner 上会报 "Could not find artifact io.github.wxmc:pay-domain"
+      - name: Build modules (for dependency resolution)
+        working-directory: server
+        run: |
+          set -euo pipefail
+          rm -f /tmp/deps.txt
+          mvn -B -ntp -q install -DskipTests -Djacoco.skip=true -Dcheckstyle.skip=true
+
       - name: Resolve dependency list
         working-directory: server
-        run: mvn -B -ntp -q dependency:list -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
+        run: mvn -B -ntp -q dependency:list -DappendOutput=true -DoutputFile=/tmp/deps.txt -DincludeScope=runtime
 
       - name: OSV scan (blocks on CRITICAL/HIGH unless allowlisted)
         run: python3 scripts/osv-scan.py /tmp/deps.txt
