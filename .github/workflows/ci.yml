@@ -126,6 +126,23 @@ jobs:
           echo "OK: 无密钥类文件入库"
 
   # ---------------------------------------------------------------------------
+  # 3.5 SQL 语法校验（DDL 只在生产 MySQL 上执行，CI 无 MySQL 时用 MySQL 方言解析器兜底）
+  # ---------------------------------------------------------------------------
+  sql-validate:
+    name: SQL syntax (MySQL dialect)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install sqlglot
+        run: pip install sqlglot==30.38.0
+      - name: Validate migrations & deploy SQL
+        run: python3 scripts/validate-sql.py
+
+  # ---------------------------------------------------------------------------
   # 4. 依赖漏洞扫描（SCA，每日定时也跑）
   # ---------------------------------------------------------------------------
   dependency-scan:
@@ -185,7 +202,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [server, web, secret-scan, dependency-scan, hygiene]
+    needs: [server, web, secret-scan, dependency-scan, hygiene, sql-validate]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job failed
@@ -196,6 +213,7 @@ jobs:
           echo "secret-scan=${{ needs.secret-scan.result }}"
           echo "dependency-scan=${{ needs.dependency-scan.result }}"
           echo "hygiene=${{ needs.hygiene.result }}"
-          if echo "${{ needs.server.result }} ${{ needs.web.result }} ${{ needs.secret-scan.result }} ${{ needs.dependency-scan.result }} ${{ needs.hygiene.result }}" | grep -qE 'failure|cancelled'; then
+          echo "sql-validate=${{ needs.sql-validate.result }}"
+          if echo "${{ needs.server.result }} ${{ needs.web.result }} ${{ needs.secret-scan.result }} ${{ needs.dependency-scan.result }} ${{ needs.hygiene.result }} ${{ needs.sql-validate.result }}" | grep -qE 'failure|cancelled'; then
             exit 1
           fi

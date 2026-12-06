@@ -24,6 +24,17 @@
 
 ---
 
+## 0. 部署前的 SQL 语法自检（CI 已内置）
+
+```bash
+pip install sqlglot==30.38.0
+python3 scripts/validate-sql.py     # 校验 V1~V5 迁移 + deploy/mysql 下全部 SQL
+```
+
+本机没有 MySQL 时，这是"DDL 不会在部署那天才炸"的最低成本保障。它只做**语法**校验，
+语义（索引名长度、collation 支持、权限语句行为）仍需在真实 MySQL 8 上跑一次——
+见 §1.7 验证清单第 3 项。
+
 ## 1. 一键部署（推荐，`scripts/deploy.sh`）
 
 ### 1.1 先看三条会踩坑的硬约束
