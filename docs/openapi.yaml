@@ -13,7 +13,18 @@ info:
     - 写接口支持 `Idempotency-Key` 头（24 小时，`/auth/**` 除外）；
     - 数据范围由访问令牌推导，请求里的 `merchantId` 只是筛选条件，不是授权依据。
 
-    本文档与仓库代码（`server/pay-adapter-web/.../api/*.java`）逐字段对齐；仍属 0.1.0，破坏性变更会升版本。
+    本文档与仓库代码（`server/pay-adapter-web/src/main/java/io/github/wxmc/adapter/web/api/*.java`）逐字段对齐；
+    仍属 0.1.0，破坏性变更会升版本（`/api/v2`）。
+
+    实现约定补充：
+    - **强制 MFA**：未绑定 TOTP 的 `SUPER_ADMIN` / `FINANCE` 只能调用 `/auth/**`，其它业务接口返回
+      `403` + `10008`（`MfaGateFilter`，位于 `JwtAuthenticationFilter` 之后）；
+    - **错误码 → HTTP**：认证类 401、权限类 403、限流/锁定 429、冲突 409、一切 `*_NOT_FOUND` 404、
+      `10007`/未知异常 500、其余 400（详见 `docs/api.md` 第 4 节）；
+    - **数据迁移**：表结构由 Flyway `V1`–`V5` 建立（`V4` 增加商户 APIv3 密钥/AppSecret 密文列；
+      `V5` 把 `audit_log.before_json/after_json` 改为 `LONGTEXT` 以保住哈希链可校验性）；
+    - **指标与探针**：`/actuator/health|info` 公开供探针使用，`/actuator/metrics|prometheus` 仅内网可达
+      （`deploy/nginx.conf` 对公网 `/actuator` 返回 404）；指标名契约见 `docs/deployment.md`「指标契约」。
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
@@ -213,6 +224,7 @@ paths:
           schema: { type: string }
         - name: limit
           in: query
+          description: 返回条数上限（服务层夹紧到 ≤500）。注意：本接口返回**数组**，没有分页游标与总数。
           schema: { type: integer, default: 100, maximum: 500 }
       responses:
         '200':
@@ -1457,7 +1469,7 @@ paths:
                   code: { type: string, example: SUCCESS }
                   message: { type: string, example: 成功 }
         '401':
-          description: 验签或解密失败（微信会重试）
+          description: 报文本身有问题（验签不符 / 时间戳超窗 / 解密失败 / 超 64KB）。微信会重试。
           content:
             application/json:
               schema:
@@ -1465,6 +1477,38 @@ paths:
                 properties:
                   code: { type: string, example: FAIL }
                   message: { type: string, example: 验签或解密失败 }
+        '503':
+          description: |
+            我方暂时不可用（平台证书拉不到、商户证书或 APIv3 密钥未配置）。
+            回 503 是让微信**退避重试**，不代表报文伪造——看到 503 请修证书/密钥，不要改验签逻辑。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, example: FAIL }
+                  message: { type: string, example: 平台证书暂不可用 }
+
+  /actuator/health:
+    get:
+      tags: [system]
+      summary: 探针健康检查（公开，仅探针用）
+      description: |
+        不在 `/api/v1` 之下（`servers` 不适用，请用站点根路径）。容器/负载均衡探针使用，
+        含 liveness/readiness（`management.endpoint.health.probes.enabled=true`）。
+        `/actuator/metrics` 与 `/actuator/prometheus` 需要认证，且**公网不可达**（nginx 对 `/actuator` 返回 404）。
+      security: []
+      responses:
+        '200':
+          description: UP
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: UP }
+        '503':
+          description: DOWN（如 DB 不可达；`dev` 档已关闭 Redis 健康检查以避免误报）
 
 components:
   securitySchemes:

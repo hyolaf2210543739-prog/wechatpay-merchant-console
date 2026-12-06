@@ -269,7 +269,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
 | SCA（依赖漏洞） | 每次 PR + 每日 | CI Trivy FS（`CRITICAL,HIGH`，`exit-code: 1`）+ nightly 全量（含 MEDIUM，SARIF 上传） | ✅ |
 | Dependabot | 每周一（maven/npm）、每月（actions） | `.github/dependabot.yml` | ✅ |
 | 构建卫生 | 构建产物不入库、shell 无 CRLF、LICENSE/SECURITY/README 必须存在 | CI `hygiene` job | ✅ |
-| 镜像扫描 | 镜像必须扫描 | 无 Dockerfile | ⬜ **待补**（`deploy/` 空目录） |
+| 镜像加固 | 非 root + 只读根 + 最小权限 | ✅ `server/Dockerfile`：多阶段 → JRE17-alpine，**UID 10001**、`read_only: true`、`cap_drop: ALL`、`no-new-privileges`、`ExitOnOutOfMemoryError`、`exec java`（PID 1 能收到信号优雅停机）；`web/Dockerfile` 同款约束 |
+| 镜像 tag | 禁 `latest` | ✅ `wxmc-server:${WXMC_VERSION}` / `wxmc-web:${WXMC_VERSION}`，基础镜像全部**固定小版本**（`mysql:8.4.3`、`redis:7.4.1-alpine`、`nginx:1.27.3-alpine`、`node:20.19.0-alpine3.20`、`prom/prometheus:v2.55.1`、`grafana/grafana:11.3.0`） |
+| 应用账号权限 | 审计表不可写 | ✅ `deploy/mysql/grants/01-app-grants.sql`：库级只给 `SELECT/INSERT`（+Flyway DDL），**只有 26 张表白名单有 UPDATE/DELETE**；`audit_log`/`order_state_log`/`secret_audit` 仅 INSERT+SELECT。`db-grants` 一次性作业（等 Flyway 迁移完成后）执行，**残留写权限即部署失败** |
+| 镜像扫描（CVE） | 镜像必须扫描 | ⬜ 基础镜像已固定 tag，但未见 Trivy 镜像扫描进 CI（当前只扫文件系统/依赖） |
 | 非 root + 只读根文件系统 | 容器运行要求 | 同上 | ⬜ |
 | SBOM（CycloneDX） | 随 Release 发布 | 无 `cyclonedx-maven-plugin` | ⬜ |
 | 可复现构建 + SHA256 | 产物附校验和 | 未配置 | ⬜ |
@@ -337,7 +340,10 @@ export WXMC_KEK_BASE64="$(openssl rand -base64 32)"
   **覆盖**（而不是追加），**要么**保持 `false` 并接受"所有流量共用一个 IP 桶"（限流粒度变粗，但不可被伪造）。
   启动日志 `ProxyTrustInitializer` 会说明当前取值。
 - CORS 默认关闭（同源部署）；非必要不要开。
-- `deploy/nginx.conf`、`docker-compose.yml`、`.env.example` **尚未提交**，TLS 套件与安全响应头仍只是"设计上要求"。
+- **部署物已交付**（`deploy/` 13 个文件：compose、nginx、MySQL 初始化与最小权限、Prometheus 告警、Grafana 看板、Redis 配置）：
+  TLS 1.2+、HSTS、CSP、XFO、三档 `limit_req`、`/notify/` 独立 server 块（仅 POST + 64KB）、`/actuator` 公网 404 都已写进 `nginx.conf`。
+  但**未经真机验证**（开发机无 Docker），验证清单见 [部署手册 1.7](deployment.md#17-部署验证清单当前状态待部署环境验证)。
+- 首次部署的证书是**自签**（`deploy.sh` 生成），生产必须替换为正式证书。
 
 ### 13.5 数据与导出
 

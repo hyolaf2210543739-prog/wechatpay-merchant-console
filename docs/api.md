@@ -153,7 +153,7 @@ sequenceDiagram
 
 | code | 含义 | HTTP |
 |---|---|---|
-| `20001` | 商户不存在 | 400 |
+| `20001` | 商户不存在 | **404** |
 | `20002` | 商户已停用/非 ACTIVE，不允许下单 | 400 |
 | `20003` | 特约商户 `sub_appid` 未绑定 | 400 |
 | `20004` | 证书不存在/已过期 | 400 |
@@ -177,7 +177,7 @@ sequenceDiagram
 
 | code | 含义 | HTTP |
 |---|---|---|
-| `40001` | 退款单不存在 | 400 ⚠️ 见下 |
+| `40001` | 退款单不存在 | **404** |
 | `40002` | 退款金额超过可退余额（已扣在途） | 400 |
 | `40003` | 退款状态不允许该操作 | 400 |
 | `40004` | 需双人复核（风控命中） | 400 |
@@ -190,8 +190,8 @@ sequenceDiagram
 | `50001` | 账单下载失败 | 400 |
 | `50002` | 账单格式非法 | 400 |
 | `50003` | 账单汇总行与解析结果不一致（需整批重下） | 400 |
-| `50004` | 对账批次不存在 | 400 ⚠️ |
-| `50005` | 差异记录不存在 | 400 |
+| `50004` | 对账批次不存在 | **404** |
+| `50005` | 差异记录不存在 | **404** |
 | `50006` | 该差异已处理，不能重复处理 | 409 |
 
 ### 4.6 `6xxxx` / `7xxxx`
@@ -203,12 +203,14 @@ sequenceDiagram
 | `70002` | 数据范围越权 | 403 |
 | `70003` | 审计链断裂 | 400 |
 | `70004` | 账号锁定 | 429 |
-| `70005` | 动态码不正确 / MFA 未绑定 | 429 |
+| `70005` | 动态码不正确 / MFA 未绑定 | **401** |
 
-> ⚠️ **已知的映射不一致（需 lead 决策）**：`GlobalExceptionHandler.mapStatus` 只把
-> **`3xxxx` 且以 `01` 结尾**（即 `30001`）映射成 404，其余"找不到"类错误（`40001` 退款单、
-> `50004` 对账批次、`50005` 差异记录、`20001` 商户）都落到 400。语义上它们更应该是 404。
-> 另外 `70005`（动态码错误）映射 429 也偏怪（更像 400/401）。对外文档按**现状**描述，改动需同步前端错误映射表。
+> **映射规则已统一**（`GlobalExceptionHandler.SPECIAL_STATUS` 查表 + 分段兜底）：
+> 认证类（`10002`/`10008`/`10009`/`70005`）→ **401**；权限类（`10003`/`70001`/`70002`）→ **403**；
+> 限流与锁定（`10004`/`70004`）→ **429**；冲突类（`10005`/`30002`/`30005`/`40005`/`50006`）→ **409**；
+> 一切 `*_NOT_FOUND`（`10006`/`20001`/`30001`/`40001`/`50004`/`50005`）→ **404**；
+> `10007 INTERNAL_ERROR` 与未知异常 → **500**；其余按分段（`1xxxx`→400、`2xxxx`~`7xxxx`→400）。
+> 前端 `web/src/utils/errorCode.ts` 与该表一一对应，改一处需同步另一处。
 
 ---
 
@@ -238,7 +240,7 @@ sequenceDiagram
 
 | 方法 | 路径 | 权限 | 请求 | 响应 |
 |---|---|---|---|---|
-| GET | `/merchants` | `merchant:read` | `status?`, `keyword?`, `limit=100` | `MerchantView[]` |
+| GET | `/merchants` | `merchant:read` | `status?`, `keyword?`, `limit=100`（服务层夹紧到 ≤500） | `MerchantView[]`（**数组，非分页；无总数**） |
 | GET | `/merchants/{id}` | `merchant:read` | — | `MerchantView` |
 | POST | `/merchants` | `merchant:manage` | `CreateMerchantRequest` | `MerchantView` |
 | PATCH | `/merchants/{id}` | `merchant:manage` | `{feeRateBp?, contactName?}`（当前仅费率生效） | `MerchantView` |
@@ -370,14 +372,14 @@ refunds[RefundView]
 
 | 方法 | 路径 | 权限 | 请求 | 响应 |
 |---|---|---|---|---|
-| GET | `/users` | `user:manage` | `limit=50`, `offset=0`（用户列表规模小，这里用 offset） | `UserView[]` |
+| GET | `/users` | `user:manage` | `limit=50`（≤200）, `offset=0`（用户列表规模小，这里用 offset；**无 keyword/status 过滤**） | `UserView[]` |
 | POST | `/users` | `user:manage` | `{username, displayName?, password, roleCodes?}` | `UserView` |
 | POST | `/users/{id}/disable` | `user:manage` | `{reason?}` | `data:null` |
 | POST | `/users/{id}/enable` | `user:manage` | — | `data:null` |
 | POST | `/users/{id}/reset-password` | `user:manage` | `{newPassword}` | `data:null` |
 | POST | `/users/{id}/roles` | `role:manage` | `{roleCodes[]}` | `data:null` |
 | GET | `/roles` | `role:manage` | — | `RoleView[]` |
-| POST | `/roles` | `role:manage` | `{code, name, description?, permissions[], dataScopeType, merchantIds?, storeIds?}` | `data:null`（upsert） |
+| POST | `/roles` | `role:manage` | `{code, name, permissions[], dataScopeType, merchantIds?, storeIds?}` | `data:null`（按 `code` upsert；**没有独立的编辑/删除接口**，改角色也是调它） |
 | GET | `/permissions` | `role:manage` | — | `[{code, label}]` |
 
 **`UserView` 字段**：`id, username, displayName, status, mfaEnabled, roles[], permissions[], dataScopeType, mustChangePassword, lastLoginAt`（**不含口令哈希与密钥**）
@@ -388,8 +390,12 @@ refunds[RefundView]
 |---|---|---|---|
 | GET | `/system/health` | `config:manage` | `{version, uptimeSeconds, database{status,latencyMs}, redis{status,latencyMs}, openDiffs, stuckOrders, certAlerts[], auditChain{valid,checkedCount,reason}}` |
 | GET | `/system/config` | `config:manage` | 非敏感约定：`{version, timezone:"Asia/Shanghai", currency:"CNY", pageSizeLimit:128, conventions}` |
-| GET | `/actuator/health`、`/actuator/info` | 公开 | 探针用 |
-| GET | `/actuator/metrics`、`/actuator/prometheus` | 需认证 | Prometheus 抓取（建议在 Nginx 层单独限源） |
+| GET | `/actuator/health`、`/actuator/info` | 公开 | 容器/负载均衡探针用（`management.endpoint.health.probes.enabled=true`，含 liveness/readiness） |
+| GET | `/actuator/metrics`、`/actuator/prometheus` | 需认证 | **指标契约见 [部署手册 · 指标契约](deployment.md#65-指标契约prometheus-告警依赖这些名字)**；由内网 Prometheus 抓取 |
+
+> **公网不暴露 `/actuator`**：`deploy/nginx.conf` 对 `location /actuator` 直接返回 404（含 Prometheus 端点），
+> 指标只能在 compose 的 `wxmc-back`（`internal: true`）网络内抓。
+> 直接暴露应用端口时请自行加 IP 白名单——`/actuator/prometheus` 会泄露业务量级与错误率。
 
 > `database.status` / `redis.status` 取值：`UP` / `DOWN` / `DEGRADED` / **`UNUSED`**（`UNUSED` = 单机部署未启用 Redis，
 > 如实报告，而不是假装健康）。
@@ -417,7 +423,7 @@ refunds[RefundView]
 
 | 方法 | 路径 | 认证 | 说明 |
 |---|---|---|---|
-| POST | `/notify/wechat/{merchantId}` | 验签（非令牌） | 微信支付回调。成功/重复 → `200 {"code":"SUCCESS","message":"成功"}`；任何失败 → **401** |
+| POST | `/notify/wechat/{merchantId}` | 验签（非令牌） | 微信支付回调。成功/重复 → `200 {"code":"SUCCESS","message":"成功"}`；**报文问题（验签不符/时间戳超窗/解密失败/超 64KB）→ 401**；**我方暂时不可用（平台证书或商户证书/APIv3 密钥不可用）→ 503**，让微信退避重试 |
 
 处理 7 步（限大小 → 验签 → 时间戳 ±5 分钟 → 解密 → 幂等 → 落库 → 立即 200）见 [安全文档回调安全](security.md#8-回调安全7-步顺序固定)。
 
@@ -460,12 +466,14 @@ curl -s -X POST $BASE/refunds -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 
 ## 10. 已知缺口（接口层面）
 
-1. **`OPEN API`（AppID + AppSecret HMAC）未实现**：`AuditContext.api(...)` 已预留，但没有对应接口与签名校验（P1）。
-2. **错误码到 HTTP 的映射不统一**（第 4.6 节末尾）：`40001`/`50004`/`50005`/`20001` 本轮应为 404，现状 400。
-3. **商户 `PATCH` 只支持改费率**：`contactName` 收下但不生效（`UpdateMerchantRequest` 的 `contactName` 当前未被使用）。
-4. **`H5` / `APP` 支付方式在参数层被接受、到适配层才报错**（建议 API 层直接拒绝，400）。
-5. **`/public/stores` 只返回商户维度一行**（缺 `StoreRepository`）。
-6. **成功响应的 `code` 是字符串 `"0"`**，而前端 Mock 曾用数字 `0`；前端已按字符串兼容（`web/src/api/http.ts`），
-   但**第三方集成方请统一按字符串处理**。
-7. **无速率限制的按接口细分档位**：目前只有 IP 级三层桶（常规/登录/回调），企划书 11.7 的"App 级 + 接口级（下单 20/s、查询 50/s）"未实现。
-8. **无 `GET /api/v1/docs`**：Swagger UI 未集成，请用 [`openapi.yaml`](openapi.yaml) 导入到你自己的工具。
+1. **支付方式只支持 JSAPI / NATIVE**：`H5` / `APP` / 付款码、分账、微信支付公钥模式均未实现
+   （API 层会收下 `H5`/`APP` 参数，到适配层抛 `UNSUPPORTED_PAY_METHOD`——建议后续在 API 层直接 400）。
+2. **`/api/v1/public/stores` 按商户维度返回**：缺 `StoreRepository`，`storeId` 恒为 `null`，门店级切换未落地。
+3. **契约瑕疵**：`DailyRow.merchantId` 是 `string`（其它视图是 number）；
+   `GET /merchants` 返回数组且无分页/总数；`GET /users` 只有 `limit/offset`（无 `keyword`/`status`）；
+   角色只能 upsert、无独立编辑/删除接口。
+4. **开放 API（AppID + AppSecret HMAC）未实现**（P1）：`AuditContext.api(...)` 已预留。
+5. **无 `/api/v1/docs`**：未集成 Swagger UI，请导入 [`openapi.yaml`](openapi.yaml) 到自己的工具。
+6. **限流只有 IP 级三层桶**：企划书 11.7 的"App 级 + 接口级（下单 20/s、查询 50/s）"未实现。
+7. **成功码是字符串 `"0"`**：第三方集成方请按字符串处理（前端 `web/src/api/http.ts` 已按字符串兼容）。
+8. **无 E2E / 真机 / 压测 / 渗透测试**：接口行为有 584 个服务端测试覆盖，但没有端到端与真实渠道验证。

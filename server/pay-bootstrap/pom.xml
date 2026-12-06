@@ -34,11 +34,16 @@
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-registry-prometheus</artifactId>
     </dependency>
-    <!-- dev/冒烟档使用 H2 内存库跑通全链路（生产用 MySQL） -->
+    <!--
+      H2：只用于 dev 档（一条命令起全栈，无需 MySQL/Redis）与自动化测试。
+      刻意用 runtime 而不是 test scope：`mvn spring-boot:run -Dspring-boot.run.profiles=dev`
+      需要它在运行期类路径上；代价是发布包里多 ~2.5MB。
+      生产档走 MySQL（spring.datasource.url 指向 mysql），H2 的存在不会改变任何行为。
+    -->
     <dependency>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
-      <scope>test</scope>
+      <scope>runtime</scope>
     </dependency>
   </dependencies>
 

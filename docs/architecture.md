@@ -105,7 +105,7 @@ Redis 版内部持有进程内兜底实例，Redis 不可用时**自动退化**�
 | `CursorPage` | 游标分页值对象 | 应用层记录类型 | ✅ |
 
 > 端口层已全部有实现，且 `mvn -B verify` 全绿（584 个测试）。当前真正的缺口在**交付形态**：
-> `deploy/` 为空（无一键部署）、无压测/真机/演练 —— 见第 8 节与 [部署手册](deployment.md#8-已知缺口必须知道才能跑起来)。
+> `deploy/` 与 `scripts/` 已交付但**未经真机验证**，且无压测/真机/演练 —— 见第 8 节与 [部署手册](deployment.md#8-已知缺口必须知道才能跑起来)。
 
 ---
 
@@ -163,7 +163,7 @@ K8s 本会提供的能力，具体落点：
 |---|---|
 | 优雅停机 | `server.shutdown: graceful` + `spring.lifecycle.timeout-per-shutdown-phase: 30s` |
 | 健康检查与探针 | `management.endpoint.health.probes.enabled: true`（`/actuator/health/liveness`、`/readiness`） |
-| 资源限制 | Docker Compose 的 `deploy.resources`（**待补**：`deploy/` 目录当前为空） |
+| 资源限制 | Docker Compose 的 `deploy.resources` + `deploy/nginx.conf` 三档 `limit_req` + 应用层令牌桶 |
 | 滚动发布 | Nginx 反向代理 + 双实例交替重启（手工，见 [部署手册](../docs/deployment.md)） |
 | 定时任务单例 | 单机用 `@Scheduled`；多实例需加分布式锁或换 XXL-Job（`ScheduledJobs` 类注释已写明） |
 | 指标采集 | `micrometer-registry-prometheus` + `/actuator/prometheus` |
@@ -207,8 +207,8 @@ K8s 本会提供的能力，具体落点：
 
 ## 8. 已知缺口（架构层面）
 
-1. **`deploy/` 为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 全部待补
-   → "一台 4C8G `docker compose up -d`"这个目标还差最后一公里。
+1. **部署链路未经真机验证**：`deploy/`（7 服务 compose / nginx / MySQL 两阶段最小权限 / Prometheus+Grafana）与
+   `scripts/`（部署/备份/恢复演练/冒烟/密钥）已交付，但开发机没有 Docker，13 项验证待做。
 2. **多实例部署缺分布式调度**：定时任务用 `@Scheduled`，多实例会重复触发（对账幂等，但会触发账单接口限流）；
    `wxmc.jobs.enabled` 只能整体开关，不能按实例选主。
 3. **单 DataSource**：无读写分离、无分表、无归档（大型档需额外开发，见 [服务端文档第 5 节](server.md#5-三档规模配置)）。

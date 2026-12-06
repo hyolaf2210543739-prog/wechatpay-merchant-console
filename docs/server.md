@@ -265,14 +265,19 @@ QPS_{callback} \approx \frac{D \times k}{T_{active}} \times 3
 
 ## 7. 观测与值班
 
-| 指标 | 含义 | 告警阈值 | 数据来源 |
+**指标名是对外契约**——`deploy/prometheus/rules/wxmc-alerts.yml` 按名字抓，改名等于让告警静默失效
+（完整契约与"为什么 `wxmc_audit_chain_broken` 是快照"见 [部署手册 · 指标契约](deployment.md#65-指标契约prometheus-告警依赖这些名字)）。
+
+| 指标（契约名） | 含义 | 告警阈值 | 数据来源 |
 |---|---|---|---|
-| `pay_success_rate` | 支付成功率 | < 95% 持续 5min → P1 | 业务打点（`/actuator/prometheus` 已开） |
-| `callback_fail_rate` | 回调验签/处理失败率 | > 1% → P1 | `notify_log.process_result` |
-| `callback_lag` | 入队到处理完成延迟 | > 60s → P2 | `notify_log.received_at → processed_at` |
-| `reconcile_diff_count` | 当日差异笔数 | > 0 → P2；> 10 → P1 | `reconcile_detail.status='OPEN'` |
-| `order_stuck_count` | `PAYING` 超 30 分钟 | > 10 → P2 | `findStuckPaying` |
-| `refund_pending_count` | 退款超 24h 未完成 | > 0 → P2 | `findPendingSubmit` |
+| `wxmc_pay_success_rate` | 近 15 分钟支付成功率（%） | < 95% 持续 5min → P1 | 业务打点（`/actuator/prometheus`，仅内网） |
+| `wxmc_callback_fail_rate` | 近 15 分钟回调处理失败率（%） | > 1% → P1 | `notify_log.process_result` |
+| `wxmc_callback_pending_count` | 已落库未处理成功的回调条数 | 积压 → P2 | `notify_log`（`PENDING`） |
+| `wxmc_reconcile_diff_count` | 未处理对账差异笔数 | > 0 → P2；> 10 → P1 | `reconcile_detail.status='OPEN'` |
+| `wxmc_order_stuck_count` | `PAYING` 超 30 分钟 | > 10 → P2 | `findStuckPaying` |
+| `wxmc_cert_expiring_count` | 30 天内到期证书数 | > 0 → P2 | `merchant_cert` |
+| `wxmc_refund_pending_submit` | 待提交/待复核退款单数 | > 0 → P2 | `findPendingSubmit` |
+| `wxmc_audit_chain_broken` | 1 = 断链（P0） | = 1 → P0 | 每日校验任务写 `AuditChainHealth` 快照 |
 
 管理后台里也能直接看到这四个数：`GET /api/v1/system/health` 返回 `openDiffs`、`stuckOrders`、
 `certAlerts`、`auditChain`——**让值班不必先打开 Grafana 才知道今天有没有资损风险**。

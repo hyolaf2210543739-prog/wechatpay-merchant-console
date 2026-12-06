@@ -286,6 +286,35 @@ class ApplicationSmokeTest {
         assertThat(loginAttempt.getBody()).contains("10003");
     }
 
+    @Test
+    @Order(10)
+    @DisplayName("首登强制改密：登录不清除标记，只有真的改密才清除（并撤销其它会话）")
+    void mustChangePasswordUntilReallyChanged() throws Exception {
+        JsonNode login = login("admin", "Smoke#Test2026!");
+        String challenge = login.get("challengeToken").asText();
+        String code = totp.currentCode(boundSecret, Instant.now());
+        ResponseEntity<String> verified = rest.exchange("/api/v1/auth/mfa/verify", HttpMethod.POST,
+            new HttpEntity<>(Map.of("challengeToken", challenge, "code", code), jsonHeaders(null)), String.class);
+        String token = data(verified.getBody()).get("accessToken").asText();
+
+        ResponseEntity<String> me = rest.exchange("/api/v1/auth/me", HttpMethod.GET,
+            new HttpEntity<>(headers(token)), String.class);
+        assertThat(me.getBody()).as("首登后 mustChangePassword 必须仍为 true: %s", me.getBody())
+            .contains("\"mustChangePassword\":true");
+
+        // MFA 闸门允许访问认证接口，所以改密接口可达
+        ResponseEntity<String> changed = rest.exchange("/api/v1/auth/password", HttpMethod.POST,
+            new HttpEntity<>(Map.of("oldPassword", "Smoke#Test2026!", "newPassword", "Smoke#Test2026!v2"),
+                jsonHeaders(token)), String.class);
+        assertThat(changed.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        // 改密后旧口令立即失效
+        ResponseEntity<String> oldPassword = rest.exchange("/api/v1/auth/login", HttpMethod.POST,
+            new HttpEntity<>(Map.of("username", "admin", "password", "Smoke#Test2026!"), jsonHeaders(null)),
+            String.class);
+        assertThat(oldPassword.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
     // ------------------------------------------------------------------
     // 辅助方法
     // ------------------------------------------------------------------

@@ -8,21 +8,106 @@
 
 | 能力 | 状态 |
 |---|---|
-| MySQL 8 单实例 + Flyway 自动建表（**V1–V5**） | ✅ 可用 |
+| MySQL 8.4 + Flyway 自动建表（**V1–V5**） | ✅ 可用 |
+| `deploy/`（compose + nginx + MySQL 初始化/最小权限 + Prometheus/Grafana） | ✅ **已交付 13 个文件**；⚠️ **未在本机验证**（开发机没有 Docker） |
+| `scripts/`（一键部署 / 备份 / 恢复演练 / 冒烟 / 密钥生成 / 密钥扫描） | ✅ 已交付 6 个脚本；⚠️ 同上未实测 |
+| 镜像构建（`server/Dockerfile`、`web/Dockerfile`） | ✅ 已交付（多阶段、非 root、只读根）；⚠️ 未实测 |
 | 服务端以 MySQL 启动 | ✅ 可用（需 JDK 17 + Maven，或自行构建镜像） |
 | `dev` 档（H2 内存库，无需 MySQL/Redis） | ✅ **可跑**：`db/test/h2-schema.sql` 已随 `pay-adapter-persistence` 的 `src/main/resources` 发布；`dev` 档关掉 Redis 与定时任务，并显式 `management.health.redis.enabled=false`（否则健康检查会因 Redis 不可达整体 503） |
 | 服务端测试 | ✅ `mvn -B verify` 全绿（584 个测试） |
-| `docker compose up -d` 一键起全栈 | ⬜ **`deploy/` 目录当前为空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 都还没提交 |
+| `docker compose up -d` 一键起全栈 | ✅ 已具备（7 服务 + 监控 profile），但**首次部署必须走 `bash scripts/deploy.sh`**（见第 1 节） |
+| 国内网络下的镜像拉取 | ⚠️ 未验证：`mysql:8.4.3` / `redis:7.4.1-alpine` / `prom/prometheus:v2.55.1` / `grafana/grafana:11.3.0` 需能拉到（或自行镜像到私有仓库） |
 | 新机器 30 分钟完成首笔测试支付 | ⬜ 未验证（需要真实商户号 + 已备案回调域名） |
 
-所以本手册给的是**手工部署路径**（可用）与 **`dev` 档本地体验路径**（可用），
-以及一键部署的**目标形态**（待补）。
+所以本手册给三条路径：**一键部署脚本**（推荐，已交付待验证）、**`dev` 档本地体验**（已验证可跑）、
+**手工部署**（无 Docker 时）。三条路径的差异只在前置依赖，业务流程完全一致。
 
 ---
 
-## 1. 手工部署（当前唯一可用路径）
+## 1. 一键部署（推荐，`scripts/deploy.sh`）
 
-### 1.1 前置
+### 1.1 先看三条会踩坑的硬约束
+
+1. **首次部署必须用 `bash scripts/deploy.sh`，不要直接 `docker compose up -d`**。
+   `deploy/certs/` 初始为空，而 `deploy/nginx.conf` 里 443 的证书路径指向它——
+   直接 `up` 的结果是 **nginx 起不来**。`deploy.sh` 在缺失时会生成自签证书（**仅联调可用，生产必须换正式证书**）。
+2. **绝不要 `source deploy/.env`**。`.env` 里有 `WXMC_RECONCILE_CRON=0 0 2 * * *` 这类**含空格**的值，
+   `source` 会把它们拆词并当命令执行。所有脚本都用 `env_get` 逐行解析（`scripts/deploy.sh` 头部注释写明了原因）。
+3. **`WXMC_CONSOLE_DOMAIN` 与 `WXMC_NOTIFY_DOMAIN` 必须是两个不同域名**（企划书 11.4）：
+   回调域名被刷/被封时可以单独在 DNS/WAF 上处置，不影响管理后台登录。`deploy.sh` 会校验二者不同。
+
+### 1.2 标准流程
+
+```bash
+cd deploy
+cp .env.example .env && chmod 600 .env
+bash ../scripts/gen-keys.sh          # 只打印密钥，不写文件（避免密钥落盘的历史版本）
+vim .env                             # 把打印结果填进去，替换所有 CHANGE_ME_*
+
+bash ../scripts/deploy.sh --check-only   # ① 只做前置检查（首次上机建议先跑）
+bash ../scripts/deploy.sh                # ② 起栈 → 等健康 → 等 db-grants → 冒烟
+bash ../scripts/smoke-test.sh            # ③ 也可单独再跑一次冒烟
+```
+
+`deploy.sh` 的顺序（脚本内 8 步）：
+前置检查（docker/compose/daemon/磁盘/端口）→ `.env` 深度校验（必填非空、非占位符、
+**KEK 解码后必须正好 32 字节**、口令字符集合法）→ 提示密钥生成（**不代写 `.env`**）→
+缺证书则生成自签 → `compose config -q` 语法/插值校验 → `up -d` → 等 mysql/redis/server/web 健康 →
+**等一次性服务 `wxmc-db-grants` 成功**（最小权限收紧，失败即中止）→ 冒烟 → 打印访问地址与下一步。
+
+常用开关：`--build`（发版强制重建镜像）、`--monitoring`（连带起 prometheus + grafana）、
+`--skip-smoke`（仅排障）、`--check-only`。
+
+### 1.3 compose 里的 7 个服务
+
+| 服务 | 容器名 | 作用 | 说明 |
+|---|---|---|---|
+| `mysql` | `wxmc-mysql` | MySQL **8.4.3** | 执行 `deploy/mysql/init/*.sql`（建库/账号/时区/严格模式/慢查询 200ms） |
+| `redis` | `wxmc-redis` | Redis **7.4.1-alpine** | `--requirepass` 注入口令；`redis.conf` 关危险命令 |
+| `wxmc-server` | `wxmc-server` | 应用（JRE 17） | `depends_on` mysql+redis `service_healthy`；`read_only` + `cap_drop: ALL` |
+| `wxmc-web` | `wxmc-web` | Nginx 托管前端 + 反代 `/api`、`/notify` | **只它发布 80/443** |
+| `db-grants` | `wxmc-db-grants` | 一次性作业：**两阶段授权**的第二阶段 | 等 server 健康（= Flyway 已建完表）后把权限收紧为最小集 |
+| `prometheus` | `wxmc-prometheus` | 指标抓取 + 10 条告警规则 | 仅 `--profile monitoring` |
+| `grafana` | `wxmc-grafana` | 资损看板（6 panel） | 仅 `--profile monitoring`；只绑 `127.0.0.1:${WXMC_GRAFANA_PORT}` |
+
+网络分两层：`wxmc-edge`（对外）与 `wxmc-back`（**`internal: true`，无外网出口**），
+mysql/redis/一次性作业/监控都挂在内侧——这样即使应用被攻破也拿不到"直连外网"的通道。
+所有服务都带 `healthcheck` + `depends_on: condition: service_healthy`。
+
+### 1.4 最小权限的落地方式（两阶段授权）
+
+`deploy/mysql/init/01-users.sql` 只建账号与基线（此时表还不存在，无法做表级授权）；
+真正的最小权限由 `deploy/mysql/grants/01-app-grants.sql` + `apply-grants.sh` 在**迁移完成后**施加：
+
+| 账号 | 库级权限 | 表级 UPDATE/DELETE |
+|---|---|---|
+| 应用账号 `WXMC_DB_USER` | `SELECT, INSERT` + Flyway 需要的 DDL | **仅 26 张表白名单**；`audit_log` / `order_state_log` / `secret_audit` **不在白名单**（只有 INSERT+SELECT）；`audit_chain_head` 必须在白名单（链尾指针要 UPDATE） |
+| 只读报表账号 `WXMC_DB_READONLY_USER` | `SELECT` | 无 |
+| 备份账号 `WXMC_DB_BACKUP_USER` | `SELECT, LOCK TABLES, SHOW VIEW, EVENT, TRIGGER` | 无 |
+
+脚本**做硬校验**：若应用账号在任何非白名单表上残留 `UPDATE`/`DELETE`，**部署直接失败**。
+每次发布都会重跑该文件，把权限拉回白名单（幂等）。
+
+> 已知取舍：应用账号保留 DDL（`CREATE/ALTER/DROP/INDEX/REFERENCES`），因为 Flyway 与应用共用一套
+> datasource。要彻底分离需给 Flyway 单独配 datasource（P2）。这是**有意的摩擦**：
+> 新表默认不可改不可删，要改必须在白名单里显式加一行并被 review。
+
+### 1.5 Nginx 做了什么（`deploy/nginx.conf`）
+
+- TLS **1.2+**、HSTS、CSP、`X-Frame-Options`、`X-Content-Type-Options`、`Referrer-Policy`；
+- 三档 `limit_req`（常规 / 登录 / 回调）；
+- `/notify/` **独立 server 块**：只接受 `POST`、`client_max_body_size 64k`（与后端的 64KB 校验双层兜底）；
+- `/actuator/` 在公网**一律 404**（指标由 Prometheus 走容器网络直连 8080 抓）；
+  但保留两个**无细节探针**给云 LB 用：`/healthz`（返回 `ok`）与 `/readyz`（代理到 `/actuator/health/readiness`，204/200）；
+- `location ^~ /notify/` 在**管理后台域名上直接 404**——回调路径只属于回调域名，出现即视为配置串味或探测；
+- 登录/二次验证独立更严的 `limit_req` + `limit_conn`（撞库防护）；
+- 静态资源预压缩（gzip）+ 长缓存。
+
+### 1.6 手工部署（没有 Docker 时）
+
+
+
+#### 1.6.1 前置
 
 - JDK 17（`java -version` 为 17）
 - Maven 3.9+
@@ -30,7 +115,7 @@
 - 可选：Redis 7（不装也能跑，见 `wxmc.redis.enabled`）
 - 一台能跑 Nginx 的机器（TLS 终结 + 反向代理）
 
-### 1.2 建库建账号
+#### 1.6.2 建库建账号
 
 ```sql
 CREATE DATABASE wxmc DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
@@ -44,7 +129,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES ON wxmc.*
 > 表结构由 **Flyway** 自动创建（`V1__init_schema.sql` → `V2__seed_rbac.sql` → `V3__audit_chain_head.sql` → `V4__merchant_secrets.sql`），
 > 不要手工建表。`V2` 会插入 15 个权限点与 4 个内置角色（`SUPER_ADMIN`/`FINANCE`/`OPERATOR`/`AUDITOR`）。
 
-### 1.3 构建
+#### 1.6.3 构建
 
 ```bash
 cd server
@@ -54,7 +139,7 @@ mvn -B -ntp verify            # 编译 + 单测 + Checkstyle + JaCoCo 覆盖率�
 
 深度检查（发版前）：`mvn -B -ntp -Pdeep-audit verify`（启用 SpotBugs，`effort=Max`/`threshold=Low`）。
 
-### 1.4 注入环境变量并启动
+#### 1.6.4 注入环境变量并启动
 
 ```bash
 export WXMC_DB_URL='jdbc:mysql://127.0.0.1:3306/wxmc?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true'
@@ -83,33 +168,42 @@ curl -s http://127.0.0.1:8080/actuator/health          # 匿名可访问（探�
 curl -s http://127.0.0.1:8080/actuator/prometheus | head
 ```
 
-### 1.5 前端
+#### 1.6.5 前端
 
 ```bash
 cd web && pnpm install
 VITE_USE_MOCK=false VITE_API_BASE_URL=/api/v1 pnpm run build   # 产物 dist/ 交给 Nginx
 ```
 
-Nginx 反代 `/api/` → `http://127.0.0.1:8080`，并**必须**覆盖 `X-Forwarded-For`（见 [安全文档 13.5](security.md#135-网络与部署)）：
+Nginx 反代 `/api/` → `http://127.0.0.1:8080`，并**必须**用 `$remote_addr` **覆写** `X-Forwarded-For`
+（`deploy/nginx.conf` 已经这么写），同时把应用侧 `WXMC_TRUST_FORWARDED_HEADERS=true`：
+两者是配套的——只开开关而不覆写，等于让客户端自己声明 IP（详见 [安全文档 13.4](security.md#134-网络与部署)）。
 
 ```nginx
 proxy_set_header X-Forwarded-For $remote_addr;   # 覆盖而不是追加，否则 IP 限流可被伪造
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-### 1.6 一键部署的目标形态（待补）
+### 1.7 部署验证清单（**当前状态：待部署环境验证**）
 
-```bash
-# 目标（`deploy/` 补齐后可用，当前不可用）
-git clone https://github.com/wxmc/wechatpay-merchant-console.git
-cd wechatpay-merchant-console/deploy
-cp .env.example .env && vim .env      # 填 DB 口令、KEK、域名
-docker compose up -d
-```
+`deploy/` 与 `scripts/` 是交付物，但**开发机没有 Docker，所以下面每一项都尚未在真实环境跑过**。
+上机时请按顺序过一遍，任一项失败请先修再往下：
 
-目标验收：**新机器 30 分钟内完成首笔测试支付**（企划书 19.1 / 17 NFR）。
-
----
+| # | 验证项 | 命令 / 判据 |
+|---|---|---|
+| 1 | compose 语法与变量插值 | `docker compose -f deploy/docker-compose.yml config -q` |
+| 2 | 镜像 tag 都可拉取 | `docker manifest inspect mysql:8.4.3`（对 4 个基础镜像 + 自建 2 个镜像逐个确认） |
+| 3 | 一键部署前置检查 | `bash scripts/deploy.sh --check-only` |
+| 4 | Nginx 配置自检 | `docker run --rm -v "$PWD/deploy/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:alpine nginx -t` |
+| 5 | MySQL 8.4 上 init + grants 可执行 | 起 mysql 后 `docker compose logs wxmc-db-grants` 应显示授权成功；再跑一次应幂等通过 |
+| 6 | 应用可启动并完成迁移 | `wxmc-server` 健康；日志里 Flyway 显示 V1–V5 |
+| 7 | 双域名 HTTPS（SNI） | `curl -kI https://$WXMC_CONSOLE_DOMAIN`、`curl -kI https://$WXMC_NOTIFY_DOMAIN` 都通 |
+| 8 | 回调只收 POST | `curl -k -X GET https://$WXMC_NOTIFY_DOMAIN/notify/wechat/1` 应 405/404，POST 才进入验签 |
+| 9 | `/actuator` 公网不可达 | `curl -kI https://$WXMC_CONSOLE_DOMAIN/actuator/prometheus` 应 404 |
+| 10 | 冒烟 | `bash scripts/smoke-test.sh`（MFA 挑战会被记为 SKIP，不是失败） |
+| 11 | 备份 + 恢复演练 | `bash scripts/backup.sh` 产出 2 个 `.enc` + 1 个 `.sha256`；`bash scripts/restore.sh --drill --file …` 走临时库并核对行数/金额/审计链头 |
+| 12 | 监控自动加载 | `--profile monitoring` 起后，Grafana 里能看到「资损看板」（6 panel），Prometheus 有 10 条规则 |
+| 13 | 密钥扫描 | `bash scripts/secret-scan.sh` 通过（无密钥入库） |
 
 ## 2. 三档部署拓扑（与 [服务端文档](server.md#5-三档规模配置) 对应）
 
@@ -225,7 +319,29 @@ docker compose up -d
 | `WXMC_BOOTSTRAP_ALLOW_INSECURE_START` | `wxmc.bootstrap.allow-insecure-start` | `false` | 仅本地演示，**生产禁止** |
 | `WXMC_ADMIN_USERNAME` | `wxmc.bootstrap.admin-username` | `admin` | 首启管理员用户名 |
 
-### 3.8 前端（`web/.env`）
+### 3.8 部署编排变量（`deploy/.env`，40 余项）
+
+`deploy/.env.example` 里逐项标了【必填/可选/如何生成/默认值】，这里只列**运维最容易搞错的**那几项：
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `WXMC_CONSOLE_DOMAIN` | 【必填】 | 管理后台域名（备案；首次部署用于生成自签证书的 CN） |
+| `WXMC_NOTIFY_DOMAIN` | 【必填】 | 回调网关域名，**必须与管理后台不同域**；compose 用它拼出 `WXMC_NOTIFY_URL_TEMPLATE`，**不要在 `.env` 里重复定义** |
+| `WXMC_HTTP_PORT` / `WXMC_HTTPS_PORT` | 【可选】 | 默认 `80`/`443`；只有 web 服务发布端口（容器内 nginx 监听 8080/8443，非 root 不需特权端口） |
+| `MYSQL_ROOT_PASSWORD` | 【必填】 | **只在容器内使用**：建库、`db-grants`、备份脚本。应用进程拿不到它 |
+| `WXMC_DB_READONLY_USER` / `WXMC_DB_READONLY_PASSWORD` | 【必填】 | 只读报表账号（导出/BI），从权限上保证报表不可能改坏资金数据 |
+| `WXMC_DB_BACKUP_USER` / `WXMC_DB_BACKUP_PASSWORD` | 【必填】 | 备份专用账号（无写权限）。备份机被攻破也改不了数据 |
+| `WXMC_BACKUP_KEY` | 【必填】 | 备份加密口令（AES-256 + PBKDF2 30 万次迭代）。**必须与备份文件分开离线保管**；丢了等于所有备份报废 |
+| `WXMC_BACKUP_DIR` / `WXMC_BACKUP_KEEP_DAYS` | 【可选】 | 默认 `./backups` / 30 天；生产建议放独立数据盘，且**不要放在代码仓库目录** |
+| `WXMC_GRAFANA_ADMIN_USER` / `WXMC_GRAFANA_ADMIN_PASSWORD` | 【条件必填】 | 只有 `--profile monitoring` 才需要；Grafana 只绑 `127.0.0.1` |
+| `WXMC_SMOKE_USERNAME` / `WXMC_SMOKE_PASSWORD` | 【必填】 | 冒烟脚本登录用；上线后建议建一个"只读" smoke 账号，别让监控握有资金操作权限 |
+| `WXMC_TRUST_FORWARDED_HEADERS` | 【可选】 | 本部署形态下 nginx 用 `$remote_addr` **覆写**该头，所以模板里给的是 `true`；若你把应用直接暴露到公网，必须改回 `false` |
+
+> **口令字符集受限**（只允许 `A-Z a-z 0-9 . _ ~ ! @ # % ^ * + = : ? -`）：
+> 这些值会被 compose 插值、被 `db-grants` 用 `sed` 渲染进 SQL，出现 `$ \` `"` `'` 空格等会导致插值错乱或 SQL 语法错。
+> `scripts/gen-keys.sh` 生成的口令天然满足该约束。
+
+### 3.9 前端（`web/.env`）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -266,14 +382,25 @@ docker compose up -d
 
 ## 5. 备份与恢复
 
-| 项 | 策略 | 命令示例 |
+**已交付脚本，优先用它**（细节见脚本头注释）：
+
+```bash
+export WXMC_BACKUP_KEY='<与备份文件分开保管的口令>'
+bash scripts/backup.sh                    # 每日全量：mysqldump --single-transaction + 账单卷 tar
+bash scripts/backup.sh --keep-days 7      # 覆盖保留天数
+bash scripts/restore.sh --drill --file backups/wxmc-db-<ts>.sql.gz.enc            # 演练（默认模式）
+bash scripts/restore.sh --drill --file … --drop                                  # 演练后清理临时库
+```
+
+| 项 | 策略 | 落点 |
 |---|---|---|
-| 全量备份 | 每日 03:00，保留 30 天 | `mysqldump --single-transaction --routines --triggers wxmc \| gzip > wxmc-$(date +%F).sql.gz` |
-| binlog | 实时归档，保留 7 天（RPO ≤ 5min 靠它） | 开 `log_bin`，`mysqlbinlog` 增量恢复 |
-| 账单文件 | `WXMC_BILL_DIR` 目录随备份 | `tar czf bills-$(date +%F).tgz data/bills` |
-| 异地 | 每周一份全量到异地/对象存储 | — |
-| 加密 | AES-256，**密钥与备份分离保管** | `gpg --symmetric` 或对象存储 SSE-KMS |
-| 演练 | **每季度一次真实恢复**，记录到 `docs/dr-drill.md`（**待建**） | — |
+| 全量备份 | `--single-transaction` 一致性快照 + 账单文件 tar；保留 30 天 | `scripts/backup.sh`，产物 2 个 `.enc` + 1 个 `.sha256` |
+| 加密 | **AES-256-CBC + PBKDF2-sha256（30 万次迭代）**；口令只从环境变量读，不回显不落盘 | 同上 |
+| 完整性 | 每份备份附 `.sha256`，恢复前先校验（介质损坏比丢备份更常见） | `restore.sh` 会校验 |
+| 恢复 | **默认就是演练模式**：恢复到临时库 `wxmc_drill_<时间戳>`，不碰生产库；恢复后核对关键表行数 / 金额合计 / 审计链头 | `scripts/restore.sh --drill` |
+| binlog | 实时归档，保留 7 天（RPO ≤ 5min 靠它） | 需在 MySQL 侧开启 `log_bin`（compose 未默认打开） |
+| 异地 | 每周一份全量到异地/对象存储 | **脚本不自动上传**（避免把云凭据放进 `.env`），需你自行同步 |
+| 演练记录 | 每季度一次真实恢复，记录到 `docs/dr-drill.md`（**文件待建**） | — |
 
 **恢复顺序**：MySQL 全量 → binlog 增量 → 账单目录 → 应用启动（Flyway 会校验 schema 版本）。
 
@@ -307,6 +434,30 @@ docker compose up -d
 - [ ] 审计表按月归档（**未实现**，见缺口）
 
 ---
+
+## 6.5 指标契约（Prometheus 告警依赖这些名字）
+
+`deploy/prometheus/rules/wxmc-alerts.yml` 里的 10 条告警**按名字抓指标**，
+名字由 `MetricsConfiguration` 暴露（`/actuator/prometheus`，仅内网可达）。
+改指标名 = 同时改告警规则，**否则告警会静默失效**（不会报错，只是永远不触发，这是最危险的一类"改坏"）。
+
+| 指标名 | 含义 | 对应告警 |
+|---|---|---|
+| `wxmc_pay_success_rate` | 近 15 分钟支付成功率（%） | `WxmcPaySuccessRateLow`（< 95% 持续 5min → P1） |
+| `wxmc_callback_fail_rate` | 近 15 分钟回调处理失败率（%） | `WxmcCallbackFailRateHigh`（> 1% → P1） |
+| `wxmc_callback_pending_count` | 已落库但尚未处理成功的回调条数 | `WxmcCallbackBacklog`（积压 → P2） |
+| `wxmc_reconcile_diff_count` | 未处理对账差异笔数 | `WxmcReconcileDiffFound`（> 0 → P2）、`WxmcReconcileDiffMany`（> 10 → P1） |
+| `wxmc_order_stuck_count` | `PAYING` 超 30 分钟未终态的订单数 | `WxmcOrderStuck`（> 10 → P2） |
+| `wxmc_cert_expiring_count` | 30 天内到期的证书数 | `WxmcCertExpiring30d`（→ P2） |
+| `wxmc_audit_chain_broken` | **1 = 断链**（P0），由每日校验任务写快照 | `WxmcAuditChainBroken`（= 1 → P0） |
+| `wxmc_refund_pending_submit` | 待提交或待复核的退款单数 | 同看板展示（附录 C：> 0 → P2） |
+| `http_server_requests_*`（Micrometer 标准） | QPS / 延迟 / 错误率，含 SLO 桶 `50ms/200ms/800ms/3s` | `WxmcHttp5xxHigh`、`WxmcServerDown` |
+
+> **为什么 `wxmc_audit_chain_broken` 是"快照"而不是"每次抓取都校验"**：
+> 整链校验要扫 `audit_log` 窗口（单次上限 10000 条），若每 15 秒被 Prometheus 触发一次，
+> 等于用一个监控项把数据库打挂。所以校验结果由每日 03:00 的任务写进 `AuditChainHealth` 快照，
+> 抓取时只读快照。**这意味着断链的最长发现延迟是一天**——这是刻意的取舍（P0 告警靠日志兜第二层：
+> 校验任务发现断链会直接 `log.error("【P0】审计链校验失败")`，请给该关键字配日志告警）。
 
 ## 7. 常见故障排查（按症状查）
 
@@ -375,25 +526,22 @@ docker compose up -d
 
 ## 8. 已知缺口（必须知道才能跑起来）
 
-按"阻挡程度"排序。当前版本**服务端可跑、测试全绿**，剩下的都是"交付形态"与"验证性材料"：
+按"阻挡程度"排序。当前版本**服务端可跑、测试全绿、部署物齐备**，剩下的主要是"验证"与"运维细节"：
 
-1. **`deploy/` 全空**：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql` 待补
-   → 一键部署、TLS 配置、限流规则、审计表账号权限收窄都还没有落地载体。
-2. **无压测 / 无真机联调 / 无备份恢复演练 / 无渗透测试**：所有 SLO 仍是设计目标
-   （见 [性能文档](performance.md#6-已知未完成的压测诚实清单)）。
-3. **平台证书只存进程内存**（`platform_cert` 表未使用）：重启后首次验签走"未命中→强刷"慢路径；
-   每日 03:30 有全量刷新任务，所以稳态下不会缺证书。
-4. **刷新令牌仍在响应体**（非 HttpOnly Cookie）：前端已把访问令牌限制在内存、刷新令牌限制在
-   `sessionStorage`（可配 `memory`），CSP 由后端与构建期双重注入，但 XSS 仍可读到刷新令牌。
-5. **审计表归档（对象存储 + WORM）与「导出审批 / 水印 / 2h 过期链接」未实现。**
-6. **`docs/dr-drill.md`（恢复演练记录）未创建。**
-7. **本机未直接跑构建**：文档编写环境没有可用 JDK/Maven，构建与覆盖率数字取自 CI
-   （`mvn -B verify` / nightly），命令本身引自 `pom.xml` 与 `.github/workflows/`。
-8. **多实例部署缺分布式调度**：`@Scheduled` 在多个实例上会重复触发（对账幂等，但会触发账单接口限流）；
-   需要"只在一台开任务"或换 XXL-Job / 加分布式锁（`LockRegistry` 已可用）。
-9. **无 E2E/演示环境/真实截图**：三张 README 截图仍是占位图（见 [docs/images/README.md](images/README.md)）。
+1. **部署链路未经真机验证**：`deploy/` 13 个文件与 `scripts/` 6 个脚本已交付，但**开发机没有 Docker**，
+   第 1.7 节的 13 项验证**全部待做**。其中第 2 项（镜像可拉取）在受限网络下最可能先卡住。
+2. **TLS 证书是自签**：`deploy.sh` 缺证书时生成自签，仅供联调；生产必须换正式证书（否则小程序真机与
+   微信回调都会失败）。证书路径在 `deploy/certs/`，`deploy/nginx.conf` 的 443 配置指向它。
+3. **无压测 / 无真机支付联调 / 无渗透测试 / 无 E2E**：卫生性材料缺失，SLO 仍是设计目标。
+4. **备份"异地复制"需你手工做**：脚本刻意不把云凭据放进 `.env`，所以没有自动上传；`docs/dr-drill.md` 待建、未演练。
+5. **`binlog` 未默认开启**：RPO ≤ 5min 依赖 binlog 归档，需在 MySQL 侧自行打开并归档。
+6. **平台证书只存进程内存**（`platform_cert` 表未使用）：重启后首次验签走"未命中→强刷"慢路径（每日 03:30 有全量刷新）。
+7. **刷新令牌仍在响应体**（非 HttpOnly Cookie）：前端已把访问令牌限制在内存、刷新令牌限制在 `sessionStorage`，
+   CSP 双注入；但 XSS 仍可读到刷新令牌。
+8. **多实例部署**：容器名固定（`wxmc-mysql`/`wxmc-server`/`wxmc-web`/`wxmc-db-grants`），
+   **不能用 `--scale` 扩副本**；且定时任务无分布式调度。单机 4C8G 档够用，横向扩展需改 compose 与调度（注释已标）。
+9. **本机未直接跑构建**：文档编写环境无 JDK/Maven，构建/覆盖率数字取自 CI。
 
-> 已修好、**不要再当成缺口**的历史项：强制 MFA 闸门（已注册）、`wxmc.jobs.enabled`（已生效）、
-> `dev` 档（已可跑）、配置键错位（已对齐）、`X-Forwarded-For`（默认不信任）、
-> 报表口径（改按 `paid_at`）、资金账单 D06（已比对）、汇总层校验（已补）、D02/D05 动作（已补）、
-> 主动查单退避（已加）、错误码→HTTP 映射（已修）。
+> **已修好、不要再当缺口**（历史版本里曾列为缺口）：`deploy/` 空目录、强制 MFA 闸门未注册、
+> `wxmc.jobs.enabled` 无效、`dev` 档缺 H2 脚本、配置键错位、`X-Forwarded-For` 默认信任、
+> 报表口径偏差、资金账单 D06、汇总层校验、D02/D05 动作、主动查单退避、错误码→HTTP 映射。

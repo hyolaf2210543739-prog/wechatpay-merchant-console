@@ -6,9 +6,25 @@
 
 ## 0. 一句话现状
 
-**本项目的所有性能数字都是「设计目标」，不是实测值。** 压测脚本与压测报告都还没有：
-`scripts/` 目录当前为空（连 `README` 都没有），`docs/perf/` 目录尚未创建。
+**本项目的所有性能数字都是「设计目标」，不是实测值。**
+功能测试是齐的（`mvn -B verify` 584 个测试全绿、前端 10 个测试文件全绿），但**没有一条性能数据**：
+压测脚本尚未编写（`scripts/` 里目前是 6 个**运维**脚本：`deploy.sh` / `backup.sh` / `restore.sh` /
+`smoke-test.sh` / `secret-scan.sh` / `gen-keys.sh`，没有 loadtest），`docs/perf/` 目录尚未创建。
 详见第 6 节「已知未完成的压测」。
+
+### 0.1 功能测试基线（已实测，CI）
+
+| 模块 | 测试数 | 行覆盖率 |
+|---|---|---|
+| `pay-domain` | 77 | **77.3%** |
+| `pay-application` | 207 | **96.2%** |
+| `pay-adapter-persistence` | 127 | **85.6%** |
+| `pay-adapter-wechat` | 146 | **85.4%** |
+| `pay-adapter-web` / `pay-bootstrap` | 20 / 7 | — |
+| 合计 | **584** | 门禁：domain/application ≥70% |
+
+前端：10 个测试文件全绿（金额/时间/错误码/权限指令/HTTP 单飞刷新/路由守卫/契约 Mock/集成冒烟）。
+**功能测试的密度不代表性能**——下面 SLO 表里没有任何一项有实测数据。
 
 ---
 
@@ -110,8 +126,9 @@ QPS_{peak} = \frac{D \times k}{T_{active}} \times S
 | `scripts/loadtest/seed-data.sql` | 造数脚本（订单/退款/账单 staging） | ⬜ 待建 |
 | `docs/perf/` | 压测报告归档目录（含日期、机器规格、镜像版本） | ⬜ 待建 |
 
-> **诚实提示**：`scripts/` 目录现在**是空的**。CI 里有一个 `if [ -x scripts/secret-scan.sh ]` 的兜底分支，
-> 说明安全扫描脚本也是待补状态（当前靠 gitleaks action 覆盖）。
+> **诚实提示**：`scripts/` 里已有 6 个运维脚本（部署/备份/恢复演练/冒烟/密钥扫描/密钥生成），
+> 但**压测脚本一个都还没有**。`deploy/docker-compose.yml` 起栈后即可作为压测目标环境
+> （`--profile monitoring` 带 Prometheus，压测时盯 `http_server_requests_*` 与 `hikaricp_connections_pending`）。
 
 ### 3.3 压测环境要求
 
@@ -170,10 +187,10 @@ QPS_{peak} = \frac{D \times k}{T_{active}} \times S
 |---|---|---|---|
 | 超时 | 微信连接 5s / 读 15s；DB 连接 3s；Redis 1s | `WechatPaySettings`、Hikari `connection-timeout`、`spring.data.redis.timeout` | ✅ |
 | 重试 | 仅幂等操作；退避 + 抖动；最大 3 次 | 仅任务级重试（回调补投、退款补提交、查单补偿），**无统一重试框架** | ⚠️ 部分 |
-| **熔断** | 窗口 20 次且失败率 > 50% → 熔断 30s → 半开 5 探针 | **未实现**（无 resilience4j 依赖） | ⬜ |
+| **熔断** | 窗口 20 次且失败率 > 50% → 熔断 30s → 半开 5 探针 | **未实现**（无 resilience4j 依赖）；当前靠"快速失败 + 限流"兜，见下方说明 | ⬜ |
 | 降级 | 微信不可用时只读可用、下单快速失败、回调照常入队 | 下单快速失败 ✅（`30006`）；回调照常落库 ✅；**只读降级需 DB 能力** | ⚠️ 部分 |
-| 限流 | 网关 IP 级 + 应用接口级 | 应用层 IP 令牌桶 ✅（三层阈值）；网关层待 `nginx.conf` | ⚠️ 部分 |
-| 隔离 | 回调网关独立部署 | 代码支持（不同路径/域名） | ⚠️ 部署待落实 |
+| 限流 | 网关 IP 级 + 应用接口级 | 应用层 IP 令牌桶 ✅（三层阈值）；网关层 ✅ `deploy/nginx.conf` 三档 `limit_req`（未真机验证） | ✅ |
+| 隔离 | 回调网关独立部署 | ✅ compose 里 `/notify/` 走**独立 server 块 + 独立域名**（`WXMC_NOTIFY_DOMAIN`）+ 独立限流（未真机验证） | ✅ |
 | 有界处理 | 所有批量任务有上限 | ✅ `ScheduledJobs` 全部带 limit | ✅ |
 | 优雅停机 | 摘流量 → 排空 → 退出 | `server.shutdown: graceful` + 30s | ✅ |
 

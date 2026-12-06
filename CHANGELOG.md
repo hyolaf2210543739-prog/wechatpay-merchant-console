@@ -11,12 +11,12 @@
 
 ### 计划中
 
-- 补齐 `deploy/`：`docker-compose.yml`、`.env.example`、`nginx.conf`、`mysql-init.sql`（审计表账号权限收窄）
-- 把 H2 测试脚本移到 `src/main/resources`，让 `dev` 档可启动
-- 注册 `MfaGateFilter`，让"管理员/财务强制 MFA"真正生效
+- **在真实机器上跑完 [13 项部署验证](docs/deployment.md#17-部署验证清单当前状态待部署环境验证)**（开发机无 Docker，`deploy/` 与 `scripts/` 均未实测）
+- 压测脚本（k6）与压测报告归档 `docs/perf/`（脚本目录里目前只有运维脚本）
 - 刷新令牌改由 HttpOnly + Secure + SameSite Cookie 承载（含 CSRF 双校验）
-- 资金账单逐笔手续费比对（产出 D06）
-- 压测脚本（k6）与压测报告归档 `docs/perf/`
+- 资金账单手续费**逐笔**归集（当前是「当日合计」口径的 D06）
+- 小程序门店粒度列表（补 `StoreRepository`）
+- `H5`/`APP`/付款码/分账/微信支付公钥模式
 - P1：分账、通知中心、开放 API
 
 ---
@@ -47,7 +47,7 @@
 - 端口：29 个（仓储、加密、队列、锁、指标、渠道、令牌、小程序会话等），全部有实现
 
 **适配器**
-- `pay-adapter-persistence`：JDBC 仓储 12 个、Flyway 迁移 V1–V4、信封加密 `EnvelopeCipher`
+- `pay-adapter-persistence`：JDBC 仓储 12 个、Flyway 迁移 V1–V5、信封加密 `EnvelopeCipher`
   （AES-256-GCM + KEK 多版本）、游标编解码 `CursorCodec`、Redis/进程内双实现的基础设施
   （幂等、锁、队列、看板累加器、登录计数）、账单本地文件存储 `LocalFileBillStorage`
 - `pay-adapter-wechat`：APIv3 签名/验签、普通模式与服务商模式双路径、平台证书缓存
@@ -55,7 +55,7 @@
 - `pay-adapter-web`：REST API（认证、商户、证书密钥、订单、退款、对账、报表、审计、用户角色、系统）、
   小程序端 `/api/v1/public/**`（6 个能力）、回调网关、JWT + RBAC + 数据范围、限流（三层令牌桶）、
   幂等过滤器、请求体大小限制、统一异常映射、`trace_id` 贯穿
-- `pay-bootstrap`：装配、9 个定时任务（查单补偿/超时关单/退款补偿/回调消费与补投/证书退役/对账/报表/审计链校验）、
+- `pay-bootstrap`：装配、10 个定时任务（查单补偿<带退避>/超时关单/退款补偿/回调消费与补投/证书退役/对账/报表/审计链校验/平台证书刷新）、
   Prometheus 指标、首次启动管理员初始化（口令缺失则拒绝启动）
 
 **前端（`web/`）**
@@ -82,30 +82,76 @@
 - 口令 Argon2id（m=64MiB/t=3/p=4）+ 12 位三类字符策略；登录锁定 5 次/15 分钟
 - CI：gitleaks 全历史、Trivy（CRITICAL,HIGH）、禁止密钥类文件入库
 
+### Added（部署与运维交付物）
+
+- `deploy/`（13 个文件）：`docker-compose.yml` 7 服务（mysql 8.4.3 / redis 7.4.1 / server / web-nginx /
+  一次性 `db-grants` + `--profile monitoring` 的 prometheus、grafana），全部 healthcheck +
+  `depends_on: service_healthy`；只发布 web 的 80/443；`wxmc-back` 网络 `internal: true` 无外网出口
+- `deploy/.env.example`（48 项，逐项标【必填/可选/生成方式/默认值】）、`deploy/nginx.conf`
+  （TLS1.2+ / HSTS / CSP / XFO、三档 `limit_req`、`/notify/` 独立 server 块仅 POST + 64KB、`/actuator` 公网 404、静态预压缩）、
+  `deploy/mysql/init/*`（只读报表账号 / 备份账号 / 匿名账号清理 / utf8mb4 / 严格模式 / 慢查询 200ms）、
+  `deploy/mysql/grants/*`（**两阶段最小权限**：迁移完成后收紧，26 张表白名单才有 UPDATE/DELETE，
+  `audit_log`/`order_state_log`/`secret_audit` 仅 INSERT+SELECT，残留写权限即部署失败）、
+  `deploy/prometheus/**`（10 条告警规则）、`deploy/grafana/**`（资损看板 6 panel）、`deploy/redis/redis.conf`
+- `scripts/`（6 个）：`deploy.sh`（前置检查→`.env` 深度校验→自签证书→`compose config -q`→up→等健康→等 db-grants→冒烟）、
+  `backup.sh`（`--single-transaction` + 账单卷 tar + AES-256/PBKDF2 30 万次 + SHA256 清单 + 保留 30 天）、
+  `restore.sh`（**默认演练模式**：临时库 + 行数/金额/审计链头核对）、`smoke-test.sh`、`secret-scan.sh`、`gen-keys.sh`
+- 镜像：`server/Dockerfile`（多阶段 → JRE17-alpine、UID 10001、只读根、`cap_drop: ALL`、
+  `ExitOnOutOfMemoryError`、`exec java` 保证优雅停机）、`web/Dockerfile`（node+pnpm → nginx，构建期 gzip 预压缩）
+- 指标契约：`wxmc_pay_success_rate`、`wxmc_callback_fail_rate`、`wxmc_callback_pending_count`、
+  `wxmc_reconcile_diff_count`、`wxmc_order_stuck_count`、`wxmc_cert_expiring_count`、
+  `wxmc_audit_chain_broken`、`wxmc_refund_pending_submit`；新增 `AuditChainHealth` 快照持有者
+  （避免每次抓取都整链校验把库打挂）
+
+### Changed
+
+- 报表聚合改按 **`paid_at`** 取数（`streamPaidOrdersOfDay`），当日支付当日退款的订单不再漏计
+- 审计 `before_json`/`after_json` 改为 `LONGTEXT`（**V5**）；`AuditHasher` 时间截断到毫秒
+- `application.yml` 配置键对齐真实读取点：`wxmc.bill.dir`、`wxmc.wechat.pay.*`、`wxmc.miniprogram.app-secrets/templates`；
+  KEK 明确只走环境变量（`WXMC_KEK_BASE64` / `WXMC_KEK_VERSION` / `WXMC_KEK_ID_<ver>`）
+- `dev` 档可启动：H2 schema 移入 `src/main/resources/db/test/`，并 `management.health.redis.enabled=false`
+- 错误码 → HTTP 映射改为查表（认证 401、权限 403、限流 429、冲突 409、`*_NOT_FOUND` 404、`10007` 500）
+
+### Fixed
+
+- **强制 MFA 真正生效**：`MfaGateFilter` 注册进 Security 链（`JwtAuthenticationFilter` 之后）；
+  未绑 MFA 的 `SUPER_ADMIN`/`FINANCE` 访问业务接口 → 403 + `10008`；冒烟测试 `adminWithoutMfaIsGated` 守护
+- **`X-Forwarded-For` 默认不信任**：新增 `wxmc.security.trust-forwarded-headers`（默认 `false`）+ `ProxyTrustInitializer` 启动提示
+- **回调状态语义分级**：验签失败/超限 401，我方证书不可用 **503**（让微信退避重试）；`CallbackAck` 带 `httpStatus`
+- **报表口径偏差**（当日支付当日退款漏计、退款率可能 >100%）已消除
+- **资金账单参与比对**：`compareFundFees` 产出 **D06**；新增 `verifyAggregateTotals` 汇总层校验（干净日不再误报 D03）
+- **差异处理动作补齐**：新增 `CLOSE_ORDER`（D02 关单标 PHANTOM）、`RESEND_REFUND`（D05 同 `out_refund_no` 重发）；
+  白名单与企划书 13.3 一致
+- **主动查单加指数退避**：`CompensationBackoff`（60s→3m→7m→15m→30m，之后 30min 网格，±10s 容差）
+- **`wxmc.jobs.enabled` 生效**：`ScheduledJobs` 加 `@ConditionalOnProperty`；新增平台证书每日全量刷新任务
+- **配置键错位三处全部修正**（`wxmc.crypto.kek-*` / `wxmc.wechat.api-base-url` / `wxmc.storage.bill-dir`）
+- **审计链自校验失败**（MySQL JSON 列规范化文本）由 **V5 迁移**修复；冒烟测试暴露的真实缺陷
+- **错误码 → HTTP 映射**统一（`10007→500`、`70005→401`、`20001/30001/40001/50004/50005→404`）
+- `MfaGateFilter`、`dev` 档脚本缺失、`JobsProperties` 死代码等**曾经的缺口全部关闭**（见下方 Known Issues 说明）
+
 ### Known Issues
 
 如实记录，详见 [部署手册的「已知缺口」](docs/deployment.md#8-已知缺口必须知道才能跑起来) 与
 [安全文档的「已知限制」](docs/security.md#13-已知限制诚实清单)：
 
-- `deploy/` 为空：一键部署、Nginx 配置、审计表账号权限脚本均未提交
-- `dev` 档（H2）跑不起来：引用的 SQL 脚本只在 `src/test/resources`，其中 `h2-demo-data.sql` 不存在
-- `MfaGateFilter` 已实现但**未注册**，强制 MFA 当前未生效
-- `wxmc.jobs.enabled` 无效；`wxmc.crypto.kek-*`、`wxmc.wechat.api-base-url`、`wxmc.storage.bill-dir` 键名与实际消费者不一致
-- 刷新令牌在响应体（非 HttpOnly Cookie）
-- 平台证书仅进程内缓存（`platform_cert` 表未读写；"每日定时刷新"无消费者）
-- 资金账单只做完整性校验与留存，逐笔手续费比对（D06）未实现
-- 报表"交易金额"按当日终态 `PAID` 聚合，当日支付当日退款的订单会漏计（可能导致退款率 > 100%）
-- 无人值守压测、无真机支付联调、无备份恢复演练、无渗透测试
-- 多实例部署缺分布式调度（`@Scheduled` 会重复触发）
-- 前端 Mock 的权限码（35 个，如 `order:view`）与后端 `Permission`（15 个，如 `order:read`）尚未统一
+- **部署链路未经真机验证**：`deploy/`（13 文件）与 `scripts/`（6 脚本）已交付，但开发机没有 Docker，
+  13 项验证（compose 语法、镜像可拉取、`nginx -t`、MySQL 8.4 上 init+grants、备份恢复演练、Grafana 加载、
+  双域名 SNI 等）**全部待做**
+- **TLS 证书为自签**：`deploy.sh` 生成的自签证书仅联调可用，生产必须换正式证书
+- **刷新令牌在响应体**（非 HttpOnly Cookie）；前端已把访问令牌限制在内存、刷新令牌限制在 `sessionStorage`，
+  CSP 由后端与构建期双注入，但 XSS 仍可读到刷新令牌
+- **平台证书仅进程内缓存**（`platform_cert` 表未使用），重启后首次验签走惰性强刷慢路径
+- **无压测 / 无真机支付联调 / 无渗透测试 / 无 E2E / 无演示环境 / 真实截图未补**
+- **备份异地复制需手工**（脚本刻意不把云凭据写进 `.env`）；`binlog` 未默认开启；`docs/dr-drill.md` 待建、未演练
+- **多实例部署**：容器名固定（`wxmc-mysql`/`wxmc-server`/`wxmc-web`/`wxmc-db-grants`），不能用 `--scale`；
+  定时任务无分布式调度；单机 4C8G 档够用
+- **支付方式只支持 JSAPI / NATIVE**：H5 / APP / 付款码 / 分账 / 微信支付公钥模式未实现
+- **小程序门店粒度未实现**：`/api/v1/public/stores` 按商户维度返回（缺 `StoreRepository`）
+- **契约瑕疵**：`DailyRow.merchantId` 是 string；`GET /merchants` 数组无分页/总数；`GET /users` 无 keyword/status；
+  角色只能 upsert、无独立编辑接口
+- **审计表归档（对象存储 + WORM）与「导出审批/水印/2h 过期链接」未实现**
+- 文档编写环境无 JDK/Maven，构建与覆盖率数字取自 CI（未在本机复跑）
 
----
-
-## 版本命名约定
-
-- `MAJOR`：破坏性变更（API 版本、表结构不向前兼容、配置项重命名且无默认值）
-- `MINOR`：向后兼容的功能新增
-- `PATCH`：向后兼容的修复与文档
-
-[Unreleased]: https://github.com/wxmc/wechatpay-merchant-console/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/wxmc/wechatpay-merchant-console/releases/tag/v0.1.0
+> 已关闭的历史缺口（不要再当问题）：`deploy/` 空目录、强制 MFA 未注册、`wxmc.jobs.enabled` 无效、
+> `dev` 档缺 H2 脚本、配置键错位、`X-Forwarded-For` 默认信任、报表口径偏差、资金账单 D06、
+> 汇总层校验、D02/D05 动作、主动查单退避、错误码→HTTP 映射、前端权限码与后端不统一。

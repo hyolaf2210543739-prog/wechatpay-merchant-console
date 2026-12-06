@@ -81,9 +81,15 @@ public interface UserRepository {
                 createdAt);
         }
 
+        /**
+         * 记录一次成功登录。
+         *
+         * <p><b>不</b>清除 {@code mustChangePassword}：首登改密的要求必须由"真的改了密"
+         * 来消除，否则只要登录一次就自动放行，等于首登强制改密形同虚设。</p>
+         */
         public UserAccount withLogin(Instant at) {
             return new UserAccount(id, username, displayName, passwordHash, status, mfaEnabled, mfaSecret,
-                permissions, dataScope, false, 0, null, at, roleCodes, createdAt);
+                permissions, dataScope, mustChangePassword, 0, null, at, roleCodes, createdAt);
         }
 
         public UserAccount withFailedAttempts(int attempts, Instant lockedTill) {

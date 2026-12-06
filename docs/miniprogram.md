@@ -221,7 +221,7 @@ CREATE TABLE mp_user (
 **能力 5 · 门店/商户列表**
 
 ⚠️ **当前实现只返回商户维度一行**（`storeId=null`）：`store` 表已建（`V1__init_schema.sql`），
-但还没有 `StoreRepository`，所以多门店切换的"门店列表"数据还不完整。这是已知缺口，见第 11 节。
+但还没有 `StoreRepository`，所以"能不能按门店切换"这件事还没落地。这是已知缺口，见第 11 节。
 
 **能力 6 · 订阅消息模板**
 
@@ -351,6 +351,8 @@ sequenceDiagram
    避免"参数收下了、渠道才报错"。小程序侧不受影响（固定 JSAPI）。
 3. **退款事件回调的契约缺口**：`NotifyEvent` 没有 `refundState` 字段，适配层把 `refund_status=SUCCESS`
    退化为 `TradeState.REFUND`、其余为 `UNKNOWN`（代码注释已标注为"建议的契约变更"）。
-4. **真机测试（iOS + Android）未执行**：没有可用商户号与已备案域名，见 [性能文档](performance.md#6-已知未完成的压测诚实清单) 的同类说明。
+4. **真机测试（iOS + Android）未执行**：没有可用商户号与已备案域名；`deploy/` 已交付但未在真实环境验证
+   （见 [部署手册 1.7 验证清单](deployment.md#17-部署验证清单当前状态待部署环境验证)）。
+5. **只支持 JSAPI / NATIVE**：`H5`、`APP`、付款码、分账、微信支付公钥模式未实现（见第 9 节末的说明）。
 5. **小程序端无消息推送**：订阅消息模板只是"下发模板 ID"，真正发消息还需要 `access_token` + 发送逻辑（当前未实现发送），
    属于 P1 通知中心范围。

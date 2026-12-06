@@ -34,11 +34,15 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 演示账号（Mock 模式）：`admin` / `demo123456`（需动态码 `123456`）、`finance01`、`demo`。
 细节见 [`web/README.md`](web/README.md)（前端）与 [`docs/deployment.md`](docs/deployment.md)（部署）。
 
-> 第 3 行两条路径都已实测可走：`dev` 档用 H2 内存库（schema 随 jar 发布，无需 MySQL/Redis），
-> 生产用 MySQL（表结构由 Flyway V1–V5 自动创建）。
-> **仍未完成的是"一键部署"与"验证性材料"**：`deploy/docker-compose.yml`、`.env.example`、`nginx.conf`
-> 尚未提交；全链路压测、真机支付联调、备份恢复演练、真实截图都还没做。
-> 完整缺口清单见 [部署手册的「已知缺口」](docs/deployment.md#8-已知缺口必须知道才能跑起来)，
+> - 第 3 行前端：Mock 模式无需后端。
+> - 第 3 行后端：`dev` 档用 H2 内存库（schema 随 jar 发布，无需 MySQL/Redis），表结构由 Flyway **V1–V5** 自动建。
+> - **生产部署请用 `bash scripts/deploy.sh`**（不要直接 `docker compose up`）：它会做 `.env` 深度校验、
+>   缺失时生成自签证书、起栈后等 `db-grants` 把 DB 权限收紧为最小集、最后跑冒烟。
+>   细节见 [部署手册](docs/deployment.md#1-一键部署推荐scriptsdeploysh)。
+>
+> **仍未完成的是"验证性材料"**：`deploy/` 13 个文件与 `scripts/` 6 个脚本已交付，但开发机没有 Docker，
+> [13 项部署验证](docs/deployment.md#17-部署验证清单当前状态待部署环境验证)**待做**；
+> 全链路压测、真机支付联调、备份恢复演练、真实截图都还没做。
 > 逐条列在 [CHANGELOG 的 Known Issues](CHANGELOG.md)。
 
 ---
@@ -69,7 +73,7 @@ cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64
 | 管理端前端 | 15 个路由页面、按钮级权限、游标分页、虚拟滚动、CSV 导出防公式注入 | ✅ | `web/`（Vue 3 + TS + Element Plus） |
 | 小程序端 | 后台为小程序提供的 6 个能力（登录、预检、统一下单、结果查询、门店列表、订阅模板） | ✅ | `MiniProgramController`（`/api/v1/public/**`，独立 2h 令牌，与管理端权限完全隔离） |
 | 密钥运维 | APIv3 密钥 / AppSecret 写入与状态查询（只写不读，审计只记 `kekId`/版本） | ✅ | `MerchantSecretApplicationService`、`V4__merchant_secrets.sql`（8 列） |
-| 部署 | `docker compose up -d` 一键起全栈 | ⬜ | `deploy/` 目录当前为空 |
+| 部署 | 一键部署（`deploy/` 7 服务 compose + nginx + MySQL 最小权限 + 监控；`scripts/deploy.sh` 前置检查→起栈→等健康→冒烟） | ✅ | 首次部署走 `bash scripts/deploy.sh`（会生成自签证书）；**未在真实环境验证**，验证清单见 [部署手册 1.7](docs/deployment.md#17-部署验证清单当前状态待部署环境验证) |
 | 压测 | 达到 [性能与容量](docs/performance.md) 中的 SLO | ⬜ | 尚未执行，见性能文档「已知未完成」 |
 
 ### P1 · 二期（规划）
@@ -208,7 +212,7 @@ flowchart TD
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | M0 立项 | 企划书、原型、技术验证（1 分钱支付→回调→对账） | ✅ 企划书与代码骨架完成 |
-| M1 MVP | P0 六模块 + 四道闸 + 部署 | 🚧 代码与测试已完成（`mvn -B verify` 全绿）；**一键部署、压测与真机联调未完成** |
+| M1 MVP | P0 六模块 + 四道闸 + 部署 | 🚧 代码与测试已完成（`mvn -B verify` 全绿）；部署物已交付；**部署验证、压测、真机联调未完成** |
 | M2 内测 | 3–5 家真实企业试用，连续 7 天对账零未处理差异 | ⬜ |
 | M3 开源 | 文档齐备、演示环境、安全策略 | 🚧 文档已齐备；演示环境待部署 |
 | M4 P1 | 分账、通知中心、开放 API | ⬜ |
