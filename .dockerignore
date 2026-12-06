@@ -1,0 +1,72 @@
+# =============================================================================
+# Docker 构建上下文排除清单（仓库根目录版，**默认生效**）
+#
+# 为什么需要它：deploy/docker-compose.yml 用 `context: ..`（仓库根）作为构建上下文，
+# 因为 Maven 多模块工程要一次拿到父 pom + 六个子模块，web 也要锁文件与源码。
+# 但上下文里同时躺着 .git、node_modules、target、设计文档、以及部署时的密钥/备份。
+# 不排除会有两个后果：构建极慢（几百 MB 无效传输），以及
+# **把 deploy/.env、deploy/certs/*.pem 这类密件打进镜像层** —— 后者是安全事故。
+#
+# 记住一条：被 COPY 进镜像的东西才算进镜像，但上下文里的一切都会被送到 docker daemon。
+# =============================================================================
+
+# ---- 版本控制与 CI ----
+.git
+.gitignore
+.gitattributes
+.github
+
+# ---- 部署密件与运行期数据（绝不进镜像）----
+# deploy/ 整体排除：镜像不需要它（nginx.conf 与证书都是运行时只读挂载），
+# 而里面有 .env、certs/*.pem、备份目录 —— 一旦进上下文就有泄漏风险。
+deploy
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.cer
+*.crt
+*.enc
+*.dump
+*.sql.gz
+.env
+.env.*
+!.env.example
+backups
+logs
+data
+certs
+secrets
+
+# ---- 与镜像构建无关的目录 ----
+docs
+scripts
+接单赚钱
+LICENSE
+README.md
+SECURITY.md
+CHANGELOG.md
+
+# ---- Java 构建产物（镜像内重新编译，带进上下文只会变大）----
+**/target
+**/.mvn/wrapper/maven-wrapper.jar
+
+# ---- 前端依赖与产物（镜像内重新 install/build）----
+**/node_modules
+**/dist
+**/dist-ssr
+**/.vite
+**/coverage
+**/playwright-report
+**/test-results
+
+# ---- 编辑器 / 操作系统垃圾 ----
+**/.DS_Store
+**/Thumbs.db
+**/.idea
+**/.vscode
+**/.history
+**/*.swp
+**/*.log
