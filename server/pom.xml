@@ -61,7 +61,7 @@
     <jackson-bom.version>2.23.0</jackson-bom.version>
     <jjwt.version>0.12.6</jjwt.version>
     <bouncycastle.version>1.87</bouncycastle.version>
-    <jacoco.version>0.8.12</jacoco.version>
+    <jacoco.version>0.8.16</jacoco.version>
     <spotbugs.version>4.8.6.4</spotbugs.version>
     <checkstyle-plugin.version>3.5.0</checkstyle-plugin.version>
     <checkstyle.version>10.17.0</checkstyle.version>
