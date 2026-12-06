@@ -26,7 +26,7 @@
 ## 3 行启动
 
 ```bash
-git clone https://github.com/wxmc/wechatpay-merchant-console.git && cd wechatpay-merchant-console
+git clone https://github.com/hyolaf2210543739-prog/wechatpay-merchant-console.git && cd wechatpay-merchant-console
 cd web && pnpm install && VITE_USE_MOCK=true pnpm dev        # 前端：纯 Mock，无需后端 → http://127.0.0.1:5173
 cd server && export WXMC_JWT_SECRET="$(openssl rand -base64 48)" WXMC_KEK_BASE64="$(openssl rand -base64 32)" WXMC_ADMIN_INITIAL_PASSWORD='Demo#Passw0rd!' && mvn -pl pay-bootstrap spring-boot:run -Dspring-boot.run.profiles=dev
 ```

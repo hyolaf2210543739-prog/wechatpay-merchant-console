@@ -1,0 +1,25 @@
+wechatpay-merchant-console (WXMC)
+Copyright 2026 the wechatpay-merchant-console authors
+
+This product includes software developed by the
+wechatpay-merchant-console project contributors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+---------------------------------------------------------------------------
+第三方组件与商标声明：
+
+- 「微信支付」「WeChat Pay」是腾讯公司的商标。本项目是独立的第三方开源项目，
+  与腾讯公司无隶属、无背书关系，仅通过微信支付官方开放接口（APIv3）进行集成。
+- 依赖的第三方组件及其许可证见 server/pom.xml 与 web/pnpm-lock.yaml；
+  生产发布时请同时交付 SBOM（见 docs/security.md 供应链一节）。

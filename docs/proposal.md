@@ -1063,7 +1063,7 @@ interface PayChannel {
 ### 19.1 一键部署
 
 ```bash
-git clone https://github.com/<org>/wechatpay-merchant-console.git
+git clone https://github.com/hyolaf2210543739-prog/wechatpay-merchant-console.git
 cd wechatpay-merchant-console/deploy
 cp .env.example .env && vim .env    # 填数据库密码、KEK、域名
 docker compose up -d

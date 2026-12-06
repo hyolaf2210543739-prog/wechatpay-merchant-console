@@ -27,7 +27,7 @@
    打开仓库的 `Security` → `Advisories` → `Report a vulnerability`。
    这是唯一能让我们与你"私下协作、共同发布"的渠道。
 2. **邮件**
-   收件人：`security@wxmc.example.com`（占位地址，**上线前必须替换为真实邮箱**）
+   收件人：`通过 GitHub Security Advisory 私密上报（见 SECURITY.md）`（占位地址，**上线前必须替换为真实邮箱**）
    建议用 PGP 加密；如需公钥请先在私密渠道索取。
 
 **请不要**：开公开 Issue / 在 PR 里描述漏洞 / 在社交平台发细节 / 提交带 exploit 的 PR。
