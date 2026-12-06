@@ -47,10 +47,12 @@ x-hardened: &default-hardened
   logging: *default-logging
   security_opt:
     - no-new-privileges:true
-  # 容器内的时区统一 UTC：全链路 UTC 存储（schema 约定），展示层转 Asia/Shanghai。
-  # 不设 TZ 会让 mysql/nginx 日志时间与业务时间差 8 小时，排障时非常要命。
-  environment:
-    TZ: UTC
+  # 注意：这里**故意不放 environment**。
+  # YAML 的 << 合并是"整个键覆盖"而不是"逐项深合并"：若这里放一个 environment，
+  # 各服务自己写的 environment 会把它整块顶掉，TZ 就悄悄丢了（而且不会有任何报错）。
+  # 所以每个服务各自显式写 `TZ: UTC`：
+  #   全链路 UTC 存储（schema 约定）→ 展示层转 Asia/Shanghai；
+  #   不设 TZ 会让 mysql/nginx 日志时间与业务时间差 8 小时，排障时非常要命。
 
 services:
   # ---------------------------------------------------------------------------
@@ -383,6 +385,8 @@ services:
     profiles: ["monitoring"]
     image: prom/prometheus:v2.55.1
     container_name: wxmc-prometheus
+    environment:
+      TZ: UTC
     depends_on:
       wxmc-server:
         condition: service_healthy
