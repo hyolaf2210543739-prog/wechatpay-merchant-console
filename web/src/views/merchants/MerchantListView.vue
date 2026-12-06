@@ -88,7 +88,7 @@
               link
               type="primary"
               size="small"
-              @click.stop="openFeeDialog(row)"
+              @click.stop="openFeeDialog(row as MerchantView)"
             >
               改费率
             </el-button>
@@ -98,7 +98,7 @@
               link
               type="danger"
               size="small"
-              @click.stop="openDisableDialog(row)"
+              @click.stop="openDisableDialog(row as MerchantView)"
             >
               停用
             </el-button>
@@ -108,7 +108,7 @@
               link
               type="success"
               size="small"
-              @click.stop="onEnable(row)"
+              @click.stop="onEnable(row as MerchantView)"
             >
               启用
             </el-button>
@@ -215,7 +215,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'

@@ -125,7 +125,7 @@
         </el-table-column>
         <el-table-column label="下钻" width="90" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click.stop="drillDown(row)">订单明细</el-button>
+            <el-button link type="primary" size="small" @click.stop="drillDown(row as DailyRow)">订单明细</el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -154,7 +154,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import MetricCard from '@/components/MetricCard.vue'

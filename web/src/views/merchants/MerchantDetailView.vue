@@ -174,7 +174,7 @@
                 type="danger"
                 size="small"
                 :disabled="row.status === 'RETIRED'"
-                @click="openRevoke(row)"
+                @click="openRevoke(row as CertView)"
               >
                 吊销
               </el-button>
@@ -351,7 +351,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'

@@ -29,6 +29,7 @@
     "src/**/*.vue",
     "tests/**/*.ts",
     "vite.config.ts",
+    "vite.element-plus.ts",
     "vitest.config.ts"
   ],
   "exclude": ["node_modules", "dist"]

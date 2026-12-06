@@ -99,12 +99,12 @@
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="needsApproval(row)"
+              v-if="needsApproval(row as RefundView)"
               v-permission="'refund:approve'"
               link
               type="primary"
               size="small"
-              @click="openReview(row)"
+              @click="openReview(row as RefundView)"
             >
               复核
             </el-button>
@@ -113,7 +113,7 @@
               link
               type="primary"
               size="small"
-              @click="onQuery(row)"
+              @click="onQuery(row as RefundView)"
             >
               查退款
             </el-button>
@@ -138,7 +138,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import AmountText from '@/components/AmountText.vue'

@@ -5,7 +5,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import ElementPlus from 'element-plus'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import App from '@/App.vue'
 import { routes } from '@/router/routes'
@@ -33,7 +32,7 @@ async function loginAndRouter(path: string): Promise<{ router: Router; wrapper: 
   await router.push(path)
   await router.isReady()
 
-  const wrapper = mount(App, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
+  const wrapper = mount(App, { global: { plugins: [router], directives: { permission: permissionDirective } } })
   await flushPromises()
   await new Promise((resolve) => setTimeout(resolve, 0))
   await flushPromises()

@@ -105,7 +105,7 @@
             <el-checkbox
               :model-value="isGroupAllSelected(row.items)"
               :indeterminate="isGroupPartiallySelected(row.items)"
-              @change="(value: boolean) => toggleGroup(row.items, value)"
+              @change="(value) => toggleGroup(row.items, value === true)"
             />
           </template>
         </el-table-column>
@@ -126,7 +126,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'

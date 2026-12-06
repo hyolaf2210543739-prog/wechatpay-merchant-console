@@ -4,7 +4,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import ElementPlus from 'element-plus'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import LoginView from '@/views/login/LoginView.vue'
 import ForbiddenView from '@/views/error/ForbiddenView.vue'
@@ -54,7 +53,7 @@ beforeEach(() => {
 describe('登录页', () => {
   it('渲染账号密码表单与演示账号提示', async () => {
     const router = await makeRouter()
-    const wrapper = mount(LoginView, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
+    const wrapper = mount(LoginView, { global: { plugins: [router], directives: { permission: permissionDirective } } })
 
     expect(wrapper.find('.login-card__title').text()).toBe('账号登录')
     expect(wrapper.text()).toContain('请使用后台账号登录')
@@ -79,7 +78,7 @@ describe('错误页', () => {
       dataScope: { type: 'ALL', merchantIds: [], storeIds: [] },
     })
 
-    const wrapper = mount(ForbiddenView, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
+    const wrapper = mount(ForbiddenView, { global: { plugins: [router], directives: { permission: permissionDirective } } })
     expect(wrapper.find('.error-page__code').text()).toBe('403')
     expect(wrapper.text()).toContain('没有访问权限')
     expect(wrapper.text()).toContain('演示账号')
@@ -87,7 +86,7 @@ describe('错误页', () => {
 
   it('404 页渲染', async () => {
     const router = await makeRouter('/404')
-    const wrapper = mount(NotFoundView, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
+    const wrapper = mount(NotFoundView, { global: { plugins: [router], directives: { permission: permissionDirective } } })
     expect(wrapper.find('.error-page__code').text()).toBe('404')
     expect(wrapper.text()).toContain('页面不存在')
   })
@@ -99,7 +98,7 @@ describe('主框架', () => {
     setActivePinia(createPinia())
     loginAs(['report:read', 'order:read'])
 
-    const wrapper = mount(BasicLayout, { global: { plugins: [router, ElementPlus], directives: { permission: permissionDirective } } })
+    const wrapper = mount(BasicLayout, { global: { plugins: [router], directives: { permission: permissionDirective } } })
     const menuText = wrapper.find('.layout__menu').text()
 
     expect(menuText).toContain('仪表盘')

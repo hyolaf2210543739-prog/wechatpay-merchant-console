@@ -139,7 +139,7 @@
                 type="primary"
                 size="small"
                 :disabled="row.status !== 'OPEN'"
-                @click="openHandle(row)"
+                @click="openHandle(row as ReconcileDiffView)"
               >
                 处理
               </el-button>
@@ -178,7 +178,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import MetricCard from '@/components/MetricCard.vue'

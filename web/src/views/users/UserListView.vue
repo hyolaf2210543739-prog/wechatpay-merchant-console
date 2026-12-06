@@ -66,10 +66,10 @@
         </el-table-column>
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'user:manage'" link type="primary" size="small" @click="openResetPassword(row)">
+            <el-button v-permission="'user:manage'" link type="primary" size="small" @click="openResetPassword(row as UserView)">
               重置密码
             </el-button>
-            <el-button v-permission="'role:manage'" link type="primary" size="small" @click="openRoles(row)">
+            <el-button v-permission="'role:manage'" link type="primary" size="small" @click="openRoles(row as UserView)">
               分配角色
             </el-button>
             <el-button
@@ -78,11 +78,11 @@
               link
               type="danger"
               size="small"
-              @click="openDisable(row)"
+              @click="openDisable(row as UserView)"
             >
               停用
             </el-button>
-            <el-button v-else v-permission="'user:manage'" link type="success" size="small" @click="onEnable(row)">
+            <el-button v-else v-permission="'user:manage'" link type="success" size="small" @click="onEnable(row as UserView)">
               启用
             </el-button>
           </template>
@@ -176,7 +176,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'

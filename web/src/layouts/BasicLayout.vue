@@ -85,7 +85,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessageBox } from 'element-plus'
 import AppIcon from '@/components/AppIcon.vue'
 import { MENU_ITEMS } from '@/router/routes'
 import { useAppStore } from '@/stores/app'

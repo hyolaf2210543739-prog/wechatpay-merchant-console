@@ -98,8 +98,10 @@ VITE_USE_MOCK=true pnpm dev        # 打开 http://127.0.0.1:5173
 | CSP | 生产构建自动注入 `script-src 'self'`、`frame-ancestors 'none'`（开发模式不注入，避免挡 HMR） |
 | 导出 | CSV 加 BOM、单元格转义、公式注入防护（`=`/`+`/`-`/`@` 前置 `'`）；报表导出走后端接口 |
 | 金额 | `utils/money.ts` 纯整数运算，`1.15 × 100` 这类浮点陷阱有单元测试 |
-| 路由 | 全部业务页面懒加载；`manualChunks` 拆 `vendor-vue` / `vendor-element` / `vendor-echarts` |
-| ECharts | `echarts/core` + 折线/柱/饼按需引入（不是整包） |
+| Element Plus | **按需自动导入**（`unplugin-vue-components` + `unplugin-auto-import`，`importStyle: 'css'`）；不再 `app.use(ElementPlus)`、不再引 `dist/index.css`。函数式组件（`ElMessage`/`ElMessageBox`/`ElNotification`/`ElLoading`）的样式在 `src/main.ts` 显式引入 |
+| 路由 | 全部业务页面懒加载；`manualChunks` **只拆 `vendor-echarts`**（把 element-plus 塞进 manualChunks 会让 tree-shaking 失效，详见 `vite.config.ts` 注释） |
+| ECharts | `echarts/core` + 只注册实际用到的折线图与 grid/tooltip/legend（不是整包，扩展点见 `utils/echarts.ts`） |
+| 首屏体积 | 首屏（index.html 预加载集合）gzip 从 428 kB 降到 ~101 kB；总产物 gzip 693 → 544 kB |
 | 大表格 | 订单与审计列表 **> 200 行自动启用虚拟滚动**（`components/VirtualTable.vue`，只渲染可视窗口） |
 | 分页 | 订单/退款/审计走游标分页 + 触底加载，不做大偏移 `offset` |
 

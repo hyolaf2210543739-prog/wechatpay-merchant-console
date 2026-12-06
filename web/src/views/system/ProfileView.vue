@@ -107,7 +107,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import { bindMfa, confirmMfaBind } from '@/api/auth'
 import { ApiError } from '@/api/http'

@@ -69,7 +69,6 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import AmountText from '@/components/AmountText.vue'
 import { approveRefund } from '@/api/refunds'
 import { ApiError } from '@/api/http'

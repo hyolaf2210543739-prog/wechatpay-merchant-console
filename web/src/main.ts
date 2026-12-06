@@ -1,9 +1,23 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import 'element-plus/dist/index.css'
+
+/**
+ * Element Plus 改为按需导入（见 vite.element-plus.ts），组件与样式都由
+ * unplugin-vue-components / unplugin-auto-import 在编译期逐个注入，
+ * 因此这里不再 `app.use(ElementPlus)`，也不再引入 `element-plus/dist/index.css`。
+ *
+ * 但有一类组件不走模板解析，解析器注入不到它们的样式：
+ * 函数式调用的 ElMessage / ElMessageBox / ElNotification / ElLoading。
+ * 少了这几行，线上表现是「弹窗能弹出来、样式全丢」—— 所以必须显式补齐。
+ * （locale 由 App.vue 的 <el-config-provider> 提供，z-index 同样在那里设置。）
+ */
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
+import 'element-plus/es/components/notification/style/css'
+import 'element-plus/es/components/loading/style/css'
+// 主题变量（--el-color-primary: #07c160）与全局样式；必须排在 element 样式之后才能生效
 import '@/styles/index.css'
+
 import App from './App.vue'
 import router, { installAuthLostHandler, installMfaRequiredHandler } from './router'
 import { setupPermissionDirective } from './directives/permission'
@@ -32,7 +46,6 @@ async function bootstrap(): Promise<void> {
   const auth = useAuthStore()
   await auth.bootstrapSession()
 
-  app.use(ElementPlus, { locale: zhCn })
   setupPermissionDirective(app)
   app.use(router)
   await router.isReady()
