@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
-    "@vitejs/plugin-vue": "^6.0.0",
+    "@vitejs/plugin-vue": "^6.1.2",
     "@vue/test-utils": "^2.4.6",
     "jsdom": "^26.0.0",
     "typescript": "~5.9.2",
